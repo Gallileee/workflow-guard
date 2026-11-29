@@ -23,7 +23,9 @@ unknown and may throw. It follows ``const``/``let``/``var`` (with object and arr
 expressions around them: ``!``, ``&&``, ``||``, ``??``, ``? :``, ``===``/``!==``/``==``/``!=``,
 ``+``, template strings, ``.includes``/``.indexOf``/``.toLowerCase``/``.trim``/``.startsWith``/
 ``.endsWith``, ``String``/``Boolean``/``JSON.stringify``, ``Promise.all`` (the list it's given),
-``Object.keys``/``values``/``entries``. A condition it can't decide goes both
+``Object.keys``/``values``/``entries``, and promises: ``.then``/``.catch``/``.finally`` run their
+handler on the outcome, ``Promise.allSettled`` (a literal list), ``Promise.resolve``/``reject``
+(see ``_settle`` for what rejects and what throws). A condition it can't decide goes both
 ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow functions with an
 expression or a block) run where they are called, with their own parameters and declarations
 (``async``/``await`` change nothing here); ``.some``, ``.every``, ``.find``, ``.findIndex``,
@@ -478,15 +480,16 @@ class _Parser:
 
     def function(self) -> _Node:
         """``[async] function [name](params) { body }``: a node with the name (or None) and
-        (params, body, is_block)."""
-        if self.is_name("async"):
+        (params, body, is_block, is_async)."""
+        is_async = self.is_name("async")
+        if is_async:
             self.i += 1
         self.take("function")
         name = None
         if (tok := self.peek()) is not None and tok.kind == "name":
             name = self.take().value
         params = self.params()
-        return _Node("function", name, (params, self.block(), True))
+        return _Node("function", name, (params, self.block(), True, is_async))
 
     def params(self) -> _Node:
         """``(a, { b } = {}, ...rest)``: an array pattern the arguments are bound to."""
@@ -534,7 +537,8 @@ class _Parser:
 
     def arrow(self) -> _Node:
         """``[async] x => body`` or ``[async] (a, b) => body``."""
-        if self.is_name("async"):
+        is_async = self.is_name("async")
+        if is_async:
             self.i += 1
         if self.is_op("("):
             params = self.params()
@@ -542,8 +546,8 @@ class _Parser:
             params = _Node("apattern", ([(_Node("name", self.take().value), None)], None))
         self.take("=>")
         if self.is_op("{"):
-            return _Node("function", None, (params, self.block(), True))
-        return _Node("function", None, (params, self.assignment(), False))
+            return _Node("function", None, (params, self.block(), True, is_async))
+        return _Node("function", None, (params, self.assignment(), False, is_async))
 
     def declarator(self) -> _Node:
         target = self.binding()
@@ -805,8 +809,8 @@ class _Env:
 class _Fn:
     """A function value (compared and shown by identity)."""
 
-    def __init__(self, params: list, body: object, block: bool) -> None:
-        self.params, self.body, self.block = params, body, block
+    def __init__(self, params: list, body: object, block: bool, is_async: bool = False) -> None:
+        self.params, self.body, self.block, self.is_async = params, body, block, is_async
 
     def __repr__(self) -> str:
         return f"<function {id(self)}>"
@@ -816,6 +820,7 @@ _DEPTH: list[int] = [0]  # how many calls deep (one run at a time)
 _MAX_DEPTH = 8
 _MAX_ROUNDS = 8
 _CALLBACKS = {"some", "every", "find", "findIndex", "filter", "map", "forEach"}
+_HANDLERS = {"then", "catch", "finally"}
 
 
 @dataclass
@@ -1114,8 +1119,7 @@ def _eval(node: _Node, env: _Env) -> Values:
     if kind == "spread":
         return _eval(node.children[0], env)
     if kind == "function":
-        params, body, block = node.children
-        return [(env, _Fn(params, body, block))], []
+        return [(env, _Fn(*node.children))], []
     raise Unsupported(kind)
 
 
@@ -1440,6 +1444,13 @@ def _combine(method: str, items: list[object], results: list[object]) -> object:
 
 def _call(node: _Node, env: _Env) -> Values:
     callee, *arg_nodes = node.children
+    literal_list = len(arg_nodes) == 1 and arg_nodes[0].kind == "array"
+    if (callee.kind == "member" and str(callee.value) in _HANDLERS) or (
+        literal_list and _callee_path(callee) == ["Promise", "allSettled"]
+    ):
+        # Awaited (or left to crash the script as an unhandled rejection), a rejection throws.
+        fulfilled, rejected, thrown = _settle(node, env)
+        return _cap(fulfilled), rejected + thrown
     if callee.kind == "member" and str(callee.value) in _CALLBACKS and len(arg_nodes) == 1:
         method = str(callee.value)
 
@@ -1523,6 +1534,12 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
     if path == ["Promise", "all"] and args and isinstance(args[0], list):
         # `await` changes nothing here: the calls in the list already ran (and may have thrown)
         return [(env, args[0])], []
+    if path == ["Promise", "resolve"]:
+        return [(env, args[0] if args else UNDEFINED)], []
+    if path == ["Promise", "reject"]:
+        return [], [env]
+    if path == ["Promise", "allSettled"]:
+        return [(env, UNKNOWN)], []  # never rejects (a literal list is followed in _all_settled)
     if path and len(path) == 2 and path[0] == "Object" and path[1] in ("keys", "values", "entries"):
         obj = args[0] if args else UNDEFINED
         if isinstance(obj, dict) and not isinstance(obj, _Context):
@@ -1547,6 +1564,142 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
         return [(env, UNKNOWN)], [env]
     # Any other call (github.rest..., require, exec): an unknown answer, and it may throw.
     return [(env, UNKNOWN)], [env]
+
+
+# A promise: the paths where it's fulfilled (with its value), the paths where it's rejected, and
+# the paths where the expression throws before there is a promise at all.
+Settled = tuple[list[tuple[_Env, object]], list[_Env], list[_Env]]
+
+# Calls that answer at once: a throw in them is not a rejection (``Object.keys(null)``).
+_SYNC_GLOBALS = {"core", "console", "String", "Boolean", "JSON", "Object", "process"}
+
+
+def _settle(node: _Node, env: _Env) -> Settled:
+    """``node`` as a promise, for ``.then``/``.catch``/``.finally`` and ``Promise.allSettled``.
+
+    An API call (or any call not followed), ``Promise.reject`` and an ``async`` function reject
+    where they would throw; a throw in their arguments, in a function that isn't ``async`` or
+    anywhere in another expression comes before the promise and stays a throw. A value that
+    isn't known may be a promise that rejects."""
+    if node.kind == "call":
+        callee, *arg_nodes = node.children
+        if callee.kind == "member" and str(callee.value) in _HANDLERS:
+            return _handle(str(callee.value), callee.children[0], arg_nodes, env)
+        path = _callee_path(callee)
+        if path == ["Promise", "allSettled"] and len(arg_nodes) == 1 and arg_nodes[0].kind == "array":
+            return _all_settled(list(arg_nodes[0].children), env)
+        held = env.names.get(path[0]) if path else None
+        if callee.kind == "function" or (callee.kind == "name" and isinstance(held, _Fn)):
+            return _settle_invoke(callee, arg_nodes, env)
+        if (
+            path
+            and path[0] not in _SYNC_GLOBALS
+            and path[-1] not in _CALLBACKS | _HANDLERS | _STRING_METHODS
+            and path[-1] not in ("includes", "indexOf", "startsWith", "endsWith")
+            and not isinstance(held, (_Fn, _Collection))
+        ):
+            args_out, thrown = _seq(list(arg_nodes), env, lambda vals: vals)
+            fulfilled: list[tuple[_Env, object]] = []
+            rejected: list[_Env] = []
+            for e, args in args_out:
+                out, err = _call_known(path, args, e)  # type: ignore[arg-type]
+                fulfilled += out
+                rejected += err
+            return fulfilled, rejected, thrown
+    out, thrown = _eval(node, env)
+    return out, [e for e, v in out if v is UNKNOWN], thrown
+
+
+def _settle_invoke(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Settled:
+    """A call to a function written in the script: an ``async`` one rejects where its body
+    throws."""
+    fns, thrown = _eval(callee, env)
+    fulfilled: list[tuple[_Env, object]] = []
+    rejected: list[_Env] = []
+    for e, fn in fns:
+        args_out, err = _seq(list(arg_nodes), e, lambda vals: vals)
+        thrown += err
+        for e2, args in args_out:
+            out, err2 = _invoke(fn, args, e2)  # type: ignore[arg-type]
+            fulfilled += out
+            if fn.is_async:  # type: ignore[union-attr]
+                rejected += err2
+            else:
+                thrown += err2
+    return fulfilled, rejected, thrown
+
+
+def _handler(fn: object, args: list[object], env: _Env) -> Settled | None:
+    """What ``.then``/``.catch`` makes of an outcome with handler ``fn``: None passes the outcome
+    on (no handler, or one that isn't a function)."""
+    if isinstance(fn, _Fn):
+        out, err = _invoke(fn, args, env)
+        return out, err, []  # what the handler throws rejects the new promise
+    if fn is UNKNOWN:
+        return [(env, UNKNOWN)], [env], []
+    return None
+
+
+def _handle(method: str, obj: _Node, arg_nodes: list[_Node], env: _Env) -> Settled:
+    """``obj.then(ok, fail)``, ``obj.catch(fail)``, ``obj.finally(fn)``."""
+    fulfilled, rejected, thrown = _settle(obj, env)
+    out_f: list[tuple[_Env, object]] = []
+    out_r: list[_Env] = []
+
+    def add(settled: Settled | None, keep: Settled) -> None:
+        nonlocal thrown
+        f, r, t = keep if settled is None else settled
+        out_f.extend(f)
+        out_r.extend(r)
+        thrown = thrown + t
+
+    outcomes: list[tuple[_Env, object, bool]] = [(e, v, True) for e, v in fulfilled]
+    outcomes += [(e, UNKNOWN, False) for e in rejected]
+    for e, value, ok in outcomes:
+        handlers_out, err = _seq(list(arg_nodes), e, lambda vals: vals)
+        thrown = thrown + err
+        for e2, fns in handlers_out:
+            fns = list(fns) + [UNDEFINED, UNDEFINED]  # type: ignore[arg-type,operator]
+            keep: Settled = ([(e2, value)], [], []) if ok else ([], [e2], [])
+            if method == "finally":
+                # The outcome stays (in the env the handler leaves); a throw in it rejects.
+                fn = fns[0]
+                if isinstance(fn, _Fn):
+                    out, err2 = _invoke(fn, [], e2)
+                    after = [e3 for e3, _ in out]
+                elif fn is UNKNOWN:
+                    after, err2 = [e2], [e2]
+                else:
+                    after, err2 = [e2], []
+                if ok:
+                    add(([(e3, value) for e3 in after], err2, []), keep)
+                else:
+                    add(([], after + err2, []), keep)
+                continue
+            if method == "then":
+                fn = fns[0] if ok else fns[1]
+            else:  # catch
+                fn = UNDEFINED if ok else fns[0]
+            add(_handler(fn, [value] if ok else [UNKNOWN], e2), keep)
+    return _cap(out_f), out_r, thrown
+
+
+def _all_settled(items: list[_Node], env: _Env) -> Settled:
+    """``Promise.allSettled([...])``: never rejects; each element is ``{ status: 'fulfilled',
+    value }`` or ``{ status: 'rejected', reason }``."""
+    states: list[tuple[_Env, list[object]]] = [(env, [])]
+    thrown: list[_Env] = []
+    for item in items:
+        if item.kind == "spread":
+            raise Unsupported("a spread in Promise.allSettled")
+        nxt: list[tuple[_Env, list[object]]] = []
+        for e, vals in states:
+            fulfilled, rejected, err = _settle(item, e)
+            thrown += err
+            nxt += [(e2, [*vals, {"status": "fulfilled", "value": v}]) for e2, v in fulfilled]
+            nxt += [(e2, [*vals, {"status": "rejected", "reason": UNKNOWN}]) for e2 in rejected]
+        states = _cap(nxt)
+    return [(e, vals) for e, vals in states], [], thrown
 
 
 def _exit(node: _Node, env: _Env) -> list[_End] | None:
@@ -1581,8 +1734,7 @@ def _block(body: list[_Node], envs: list[_Env]) -> list[_End]:
     current = envs
     for stmt in body:
         if stmt.kind == "fundecl":
-            params, fbody, block = stmt.children
-            current = [e.with_name(str(stmt.value), _Fn(params, fbody, block)) for e in current]
+            current = [e.with_name(str(stmt.value), _Fn(*stmt.children)) for e in current]
     for stmt in body:
         nxt: list[_Env] = []
         for env in current:

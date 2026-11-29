@@ -4,7 +4,38 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.38.0 — WG010: array patterns in github-script checks
+## v0.39.0 — WG010: `.catch()`, `.then()` and `Promise.allSettled` in github-script checks
+
+### A 404 swallowed by `.catch()` no longer counts as a throw
+
+A github-script permission check often turns the 404 a non-collaborator gets into a value:
+
+```js
+const res = await github.rest.repos
+  .getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })
+  .catch(() => null)
+if (!res || !['admin', 'write'].includes(res.data.permission)) core.setFailed('not allowed')
+```
+
+The JavaScript evaluator didn't follow promise handlers: it didn't even look at the call
+before `.catch`, so the answer was unknown, the check went both ways and the step was taken
+for one that may let a stranger through. Now:
+
+- `.then(ok, fail)`, `.catch(fail)` and `.finally(fn)` run their handler on the outcome (a
+  rejection's reason is unknown), chained in any order; what a handler throws rejects the next
+  promise; a handler that isn't a function passes the outcome on, an unknown one may throw;
+- `Promise.allSettled([...])` never rejects: each element is `{ status: 'fulfilled', value }` or
+  `{ status: 'rejected', reason }`;
+- `Promise.resolve(x)` is `x` and `Promise.reject(x)` rejects.
+
+What rejects and what throws follows JavaScript: an API call (or any call the evaluator doesn't
+know), `Promise.reject` and a call to an `async` function reject where they would throw; a throw
+in their arguments, in a function that isn't `async` or in `Object.keys(null)` comes before the
+promise, so `.catch()` doesn't see it. An awaited rejection, or one left unhandled, still throws.
+
+On the public workflows no permission check uses these yet, so no finding changed.
+
+## v0.38.0 — WG010: array patterns in github-script checks (2026-11-25)
 
 ### `const [a, b] = ...` and other patterns are followed
 
