@@ -1,5 +1,45 @@
 # Progress log
 
+## 2026-11-29 (scheduled run): promise handlers in jscript
+
+Why: next step 2 (the promise half; `require()` stays). The README listed it as a known gap: a
+404 that `.catch(() => null)` turns into a value counted as a throw. Worse, `x().catch(...)`
+didn't evaluate `x()` at all (its callee path is None), so the permission call was never seen.
+
+Acceptance criteria:
+- `.then(ok, fail)`, `.catch(fail)`, `.finally(fn)` on any expression, chained: handlers run on
+  the outcome; a handler's throw rejects the next promise; a non-function handler passes the
+  outcome on; an unknown handler may throw.
+- `Promise.allSettled([literal list])` never rejects and gives `{status, value}` /
+  `{status, reason}`; `Promise.resolve`/`Promise.reject`.
+- Rejection vs throw as in JavaScript: API calls (and unknown calls), `Promise.reject` and
+  `async` functions reject; throws in arguments, in non-async functions and in synchronous
+  globals (`Object.keys(null)`) are not seen by `.catch()`. An unknown value may be a promise
+  that rejects. A rejection that is awaited or left unhandled still throws.
+
+Done:
+- `jscript.py`: `_settle` (fulfilled / rejected / thrown), `_settle_invoke`, `_handler`,
+  `_handle`, `_all_settled`; `_call` routes handlers and `allSettled` through it; `_Fn.is_async`
+  from the parser (function and arrow nodes carry `is_async`); `Promise.resolve/reject/
+  allSettled` in `_call_known`.
+- Tests: 42 more in `test_jscript.py` (checks that fail on a no through `.catch`/`.then`/
+  `allSettled`/`finally`/async helpers; handled vs unhandled rejections; sync throws; twins for
+  vanishing paths); 1351 in total.
+- README (How it works; the limitation now names what is still missed), CHANGELOG v0.39.0,
+  version 0.39.0, v0.38.0 heading dated (it was released on 2026-11-25).
+
+What the corpora showed: no change. No github-script permission check in the three corpora
+uses `.catch`/`.then`/`allSettled` (the one hit is a plain Node script). The win is for checks
+written that way, which the README example now covers.
+
+Verified locally:
+- `pytest -q -W error`: 1351 passed. `ruff check`, `ruff format --check`: clean.
+- All three corpora: same output as main (v0.38.0).
+- Mutation checks: 15 mutants, all killed (6 only after adding "only there" twins: a path that
+  vanishes also makes a step fail on every path).
+- LESSON: a mutation runner must pass `{**os.environ, ...}` to the test subprocess; with a bare
+  env the baseline itself fails and every mutant looks "killed". Always print the baseline first.
+
 ## 2026-11-25 (scheduled run): array patterns in jscript
 
 Why: next step 2. The last two github-script permission checks in the corpora that fell back to
@@ -1524,10 +1564,11 @@ Environment note: the scoop-installed Python 3.12 can't create a venv on this ma
 
 ## Next steps (in order)
 
-1. Tag `v0.38.0` on the merge commit and publish its release from CHANGELOG.md.
+1. Tag `v0.39.0` on the merge commit and publish its release from CHANGELOG.md (needs the
+   owner's OK).
 2. `jscript.py`: `require()`d helper scripts of the checked repository
-   (`require('./.github/scripts/check.js')`), and promises that don't throw where they're made
-   (`Promise.allSettled`, `.catch()`).
+   (`require('./.github/scripts/check.js')`); promises kept in a name and handled later
+   (`const p = call(); await p.catch(...)`), and the 404's `reason.status` in `.catch(e => ...)`.
 3. WG005: a label gate with a step that removes the label (`labeled` + `actions-ecosystem/
    action-remove-labels` before the checkout) as a recognised pattern, with a note on the
    remaining race.

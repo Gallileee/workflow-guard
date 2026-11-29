@@ -419,7 +419,12 @@ be read or parsed, or bad arguments.
   unknown one until nothing new turns up; `new Map()`/`new Set()` with `has`/`get`/`set`/`add`
   (a stranger's login as a key may be another stranger's), and their entries in `for...of`;
   parameter patterns and rest parameters; `Promise.all([...])` (the list of answers) and
-  `Object.keys`/`values`/`entries`. Other loops, `switch`, classes, recursion and a default
+  `Object.keys`/`values`/`entries`. Promises: `.then(ok, fail)`, `.catch(fail)` and
+  `.finally(fn)` run their handler on the outcome, and `Promise.allSettled([...])` gives each
+  call's `{ status, value }` or `{ status, reason }`, so a 404 that `.catch(() => null)`
+  swallows doesn't fail the step (and the `null` is followed). An API call, `Promise.reject` and
+  an `async` function reject where they would throw; a throw in their arguments or in a function
+  that isn't `async` comes first, and `.catch()` doesn't see it. Other loops, `switch`, classes, recursion and a default
   that may throw or change something make the script unknown: then the text decides, as
   before.
 - A step that never runs for a stranger (its `if:` checks who commented, or a permission step's
@@ -612,7 +617,7 @@ CHANGELOG.md.
   association only in the forms `shell.py` follows (no `eval` or heredocs). A script that asks the
   permission API and that the evaluator can't follow (a heredoc, `eval`, `$(...)` that doesn't start with a function, a check of another
   user's permission, `env:` from the job or workflow) still counts when it has an `exit 1`
-  anywhere (a guess from its text), and so does a github-script with a `while`/`for (;;)` loop, `switch`, a class or a pattern on the left of an assignment (`core.setFailed`, `throw` or `process.exit(1)` in its text). In a github-script an API call may throw where it is made, so a rejection that `Promise.allSettled` or `.catch()` would swallow still counts as a throw. A check that may be skipped covers a later step only when that step's `if:` repeats its condition word for word (as parsed); a condition that implies it in another way (`x == 'a'` for `x != 'b'`) isn't seen. A pull request's ref saved
+  anywhere (a guess from its text), and so does a github-script with a `while`/`for (;;)` loop, `switch`, a class or a pattern on the left of an assignment (`core.setFailed`, `throw` or `process.exit(1)` in its text). In a github-script a promise kept in a name and handled later (`const p = github.rest...; await p.catch(...)`) still throws where the call is made, and a function that isn't `async` but returns an API call's promise throws instead of rejecting. A check that may be skipped covers a later step only when that step's `if:` repeats its condition word for word (as parsed); a condition that implies it in another way (`x == 'a'` for `x != 'b'`) isn't seen. A pull request's ref saved
   in a shell variable on one line and fetched on another isn't a checkout. A job output with an unknown part (`${{ github.run_id }}`)
   is unknown as a whole. Whether a script fails on a no is guessed from its text
   (`core.setFailed`, `throw`, `exit 1`, `grep -q`); a script that fails some other way

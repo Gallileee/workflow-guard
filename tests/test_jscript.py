@@ -414,6 +414,7 @@ def test_more_functions_and_loops(script, fails):
 
 PERMISSION = "github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })"
 THREW = "let threw = false\ntry { %s } catch { threw = true }\nif (!threw) core.setFailed('x')"
+HIT = "let hit = false\nawait %s.catch(() => { hit = true })\n"
 
 
 @pytest.mark.parametrize(
@@ -516,3 +517,99 @@ def test_a_call_in_promise_all_may_throw():
     )
     r = result(script)
     assert r is not None and r.asked is True and r.fails is False
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The 404 becomes null and the no is acted on either way.
+        f"const res = await {PERMISSION}.catch(() => null)\n"
+        "if (!res || res.data.permission !== 'admin') core.setFailed('no')",
+        f"const level = await {PERMISSION}.then(r => r.data.permission, () => 'none')\n"
+        "if (level !== 'write') throw new Error('no')",
+        f"const level = await {PERMISSION}.then(r => r.data.permission).catch(e => 'none')\n"
+        "if (!['admin', 'write'].includes(level)) core.setFailed('no')",
+        f"const [p] = await Promise.allSettled([{PERMISSION}])\n"
+        "if (p.status !== 'fulfilled' || p.value.data.permission !== 'admin') core.setFailed('no')",
+        f"const r = await {PERMISSION}.finally(() => core.info('asked'))\n"
+        "if (r.data.permission !== 'admin') core.setFailed('no')",
+        f"async function level() {{ const {{ data }} = await {PERMISSION}; return data.permission }}\n"
+        "const lvl = await level().catch(() => 'none')\nif (lvl !== 'admin') core.setFailed('no')",
+        f"const ok = await (async () => {{ await {PERMISSION}; return false }})().catch(() => false)\n"
+        "if (!ok) core.setFailed('no')",
+    ],
+)
+def test_promise_handlers_in_checks_that_fail_on_a_no(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # A rejection that is handled doesn't throw ...
+        ("await Promise.reject(new Error('x')).catch(() => 1)", False),
+        ("await github.rest.issues.get({}).catch(() => {})", False),
+        ("await github.rest.issues.get({}).then(null, () => {})", False),
+        ("await Promise.allSettled([github.rest.issues.get({}), Promise.reject(1)])", False),
+        # ... one that isn't does (awaited, or left as an unhandled rejection).
+        ("await Promise.reject(1)", True),
+        ("Promise.reject(1).then(() => 2)", True),
+        ("await Promise.reject(1).finally(() => {})", True),
+        ("await Promise.reject(1).catch(e => { throw e })", True),
+        ("await Promise.resolve(1).then(() => { throw new Error('x') })", True),
+        ("await Promise.resolve(1).finally(() => { throw new Error('x') })", True),
+        ("await Promise.reject(1).then(() => 1, 'not a function')", True),
+        # ... and only there (a path that vanished would fail these too).
+        (THREW % "await Promise.resolve(1).finally(() => { throw 1 })", False),
+        (THREW % "await Promise.reject(1).finally(() => {})", False),
+        (THREW % "await Promise.resolve(1).finally(handle)", False),
+        (THREW % "await Promise.allSettled([undefined.x])", False),
+        ("let list = []\n" + THREW % "await Promise.allSettled(list)", True),
+        # A handler's throw rejects the next promise, which can be handled again.
+        (THREW % "await Promise.resolve(1).then(() => { throw 1 }).catch(() => 2)", True),
+        # A throw before there is a promise isn't a rejection.
+        ("await github.rest.issues.get(undefined.x).catch(() => 1)", True),
+        ("function f() { throw new Error('x') }\nawait f().catch(() => 1)", True),
+        ("await Object.keys(null).catch(() => 1)", True),
+        # An async function rejects instead.
+        ("async function f() { throw new Error('x') }\nawait f().catch(() => 1)", False),
+        ("const f = async () => { throw 1 }\nawait f().catch(() => 1)", False),
+        # Values go through the handlers.
+        ("const v = await Promise.resolve(2).then(x => x + 1)\nif (v === 3) core.setFailed('x')", True),
+        ("const v = await Promise.resolve(2).catch(() => 9)\nif (v === 2) core.setFailed('x')", True),
+        ("const v = await Promise.reject(2).catch(() => 9)\nif (v === 9) core.setFailed('x')", True),
+        ("const v = await Promise.resolve(2).finally(() => 9)\nif (v === 2) core.setFailed('x')", True),
+        ("const v = await Promise.resolve(2).then()\nif (v === 2) core.setFailed('x')", True),
+        ("let n = 0\nawait Promise.resolve(1).finally(() => { n = 1 })\nif (n) core.setFailed('x')", True),
+        (
+            "const [a, b] = await Promise.allSettled([Promise.resolve(1), Promise.reject(2)])\n"
+            "if (a.status === 'fulfilled' && a.value === 1 && b.status === 'rejected') core.setFailed('x')",
+            True,
+        ),
+        # An unknown handler may throw (and may not); an unknown promise may reject (or not).
+        (THREW % "await Promise.reject(1).catch(handle)", False),
+        ("await Promise.reject(1).catch(handle)", False),
+        (HIT % "somePromise" + "if (hit) core.setFailed('x')", False),
+        (HIT % "somePromise" + "if (!hit) core.setFailed('x')", False),
+        (HIT % "Promise.resolve(1)" + "if (!hit) core.setFailed('x')", True),
+    ],
+)
+def test_promise_handlers(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
+
+
+def test_a_handler_that_throws_again():
+    # The 404 is thrown again, and a stranger's answer fails the check: every path fails.
+    script = (
+        f"const r = await {PERMISSION}.catch(e => {{ throw new Error('not a collaborator') }})\n"
+        "if (r.data.permission !== 'admin') core.setFailed('no')"
+    )
+    r = result(script)
+    assert r is not None and (r.fails, r.asked) == (True, True)
+    # Without the check after it, the fulfilled paths succeed.
+    lenient = f"await {PERMISSION}.catch(e => {{ throw e }})\ncore.info('ok')"
+    r = result(lenient)
+    assert r is not None and (r.fails, r.asked) == (False, True)
