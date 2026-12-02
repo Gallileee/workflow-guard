@@ -1,5 +1,40 @@
 # Progress log
 
+## 2026-12-02 (scheduled run): what catch gets in jscript
+
+Why: next step 2 (the `reason.status` half). A permission check that tells the 404 apart from
+other errors (`catch (e) { if (e.status === 404) core.setFailed(...) else core.warning(...) }`)
+went both ways, because every caught error was unknown. The corpus has this pattern in real use
+(openclaw's maintainer-command-reactions: `if (error.status !== 404) core.info(...)`).
+
+Acceptance criteria:
+- `getCollaboratorPermissionLevel` about the commenter throws an Octokit-like error:
+  `status` and `response.status` 404, anything else unknown; other calls throw something unknown.
+- `throw x` and `Promise.reject(x)` throw `x`; `catch (e)`, `.catch`, `.then(_, fail)` and
+  `Promise.allSettled`'s `reason` get it; `.then` without a handler and `finally` pass it on.
+- An error caught once never shows up again in a later throw that doesn't say what it throws
+  (try/catch, finally, handlers and allSettled all take it out of the path).
+
+Done:
+- `jscript.py`: `_Env.reason` (on throwing paths only) with `throwing()` / `caught()`;
+  `_not_found()`; the throw statement, `Promise.reject`, try/catch/finally, `_handle` and
+  `_all_settled` carry or take out the reason; `_back`, `with_name`, setFailed/setOutput keep it.
+- Tests: 22 more in `test_jscript.py` (four checks that read the 404, one that swallows it, 17
+  on what catch gets, including "never an earlier error" twins); 1373 in total.
+- README (How it works), CHANGELOG v0.40.0, version 0.40.0, v0.39.0 heading dated (it was
+  released on 2026-11-30).
+
+What the corpora showed: no change. The one real check that reads `error.status` (openclaw)
+ends the same on both branches (it only logs), so its result didn't depend on the reason.
+
+Verified locally:
+- `pytest -q -W error`: 1373 passed. `ruff check`, `ruff format --check`: clean.
+- All three corpora: same output as main (v0.39.0).
+- Mutation checks: 18 mutants, 17 killed. Three only died after the "never an earlier error"
+  tests made the call's success path fail too (before, that path passed either way and hid the
+  leak). The survivor (`with_name` dropping the reason) is equivalent: a name is only bound on
+  a throwing path after the reason was taken out.
+
 ## 2026-11-29 (scheduled run): promise handlers in jscript
 
 Why: next step 2 (the promise half; `require()` stays). The README listed it as a known gap: a
@@ -1564,11 +1599,11 @@ Environment note: the scoop-installed Python 3.12 can't create a venv on this ma
 
 ## Next steps (in order)
 
-1. Tag `v0.39.0` on the merge commit and publish its release from CHANGELOG.md (needs the
+1. Tag `v0.40.0` on the merge commit and publish its release from CHANGELOG.md (needs the
    owner's OK).
-2. `jscript.py`: `require()`d helper scripts of the checked repository
-   (`require('./.github/scripts/check.js')`); promises kept in a name and handled later
-   (`const p = call(); await p.catch(...)`), and the 404's `reason.status` in `.catch(e => ...)`.
+2. `jscript.py`: promises kept in a name and handled later (`const p = call(); await
+   p.catch(...)`), then `require()`d helper scripts of the checked repository
+   (`require('./.github/scripts/check.js')`).
 3. WG005: a label gate with a step that removes the label (`labeled` + `actions-ecosystem/
    action-remove-labels` before the checkout) as a recognised pattern, with a note on the
    remaining race.

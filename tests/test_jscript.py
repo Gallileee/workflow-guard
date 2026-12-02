@@ -613,3 +613,103 @@ def test_a_handler_that_throws_again():
     lenient = f"await {PERMISSION}.catch(e => {{ throw e }})\ncore.info('ok')"
     r = result(lenient)
     assert r is not None and (r.fails, r.asked) == (False, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The 404 a non-collaborator gets is told apart from other errors.
+        "try {\n" + API + "  if (data.permission !== 'admin') core.setFailed('no')\n} catch (error) {\n"
+        "  if (error.status === 404) core.setFailed('not a collaborator')\n"
+        "  else core.warning(`could not check: ${error.message}`)\n}",
+        "try {\n" + API + "  if (data.permission !== 'admin') core.setFailed('no')\n} catch (e) {\n"
+        "  if (e.response && e.response.status == 404) { core.setFailed('no'); return }\n"
+        "  core.info('API down, letting it through')\n}",
+        f"const level = await {PERMISSION}.then(r => r.data.permission)"
+        ".catch(e => e.status === 404 ? 'none' : 'unknown')\n"
+        "if (level === 'none' || level === 'read') core.setFailed('no')",
+        f"const [r] = await Promise.allSettled([{PERMISSION}])\n"
+        "if (r.status === 'rejected' && r.reason.status === 404) core.setFailed('not a collaborator')\n"
+        "else if (r.status === 'fulfilled' && r.value.data.permission !== 'admin') core.setFailed('no')",
+    ],
+)
+def test_checks_that_read_the_404(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+def test_a_check_that_swallows_the_404():
+    # Only other errors are thrown again: a stranger's 404 lets the script go on.
+    script = (
+        "try {\n" + API + "  if (data.permission !== 'admin') core.setFailed('no')\n} catch (e) {\n"
+        "  if (e.status !== 404) throw e\n}"
+    )
+    r = result(script)
+    assert r is not None and (r.fails, r.asked) == (False, True)
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # What is thrown is what catch gets ...
+        ("try { throw 'x' } catch (e) { if (e === 'x') core.setFailed('x') }", True),
+        ("function f() { throw 8 }\ntry { f() } catch (e) { if (e === 8) core.setFailed('x') }", True),
+        ("await Promise.reject(2).catch(e => { if (e === 2) core.setFailed('x') })", True),
+        ("await Promise.reject(2).then(null, e => { if (e === 2) core.setFailed('x') })", True),
+        (
+            "const [r] = await Promise.allSettled([Promise.reject(3)])\n"
+            "if (r.reason === 3) core.setFailed('x')",
+            True,
+        ),
+        ("async function f() { throw 6 }\nawait f().catch(e => { if (e === 6) core.setFailed('x') })", True),
+        ("try { await Promise.reject(4) } catch (e) { if (e === 4) core.setFailed('x') }", True),
+        # ... passed on by a handler that isn't there, finally and a handler that throws it again ...
+        ("await Promise.reject(4).then(() => 1).catch(e => { if (e === 4) core.setFailed('x') })", True),
+        ("await Promise.reject(4).finally(() => {}).catch(e => { if (e === 4) core.setFailed('x') })", True),
+        (
+            "try { await Promise.reject(4).catch(e => { throw e }) }\n"
+            "catch (e) { if (e === 4) core.setFailed('x') }",
+            True,
+        ),
+        (
+            "try { try { throw 7 } finally { core.info('x') } }\n"
+            "catch (e) { if (e === 7) core.setFailed('x') }",
+            True,
+        ),
+        # ... unknown for any other call ...
+        (
+            "try { await github.rest.issues.get({}) }\n"
+            "catch (e) { if (e.status === 404) core.setFailed('x') }",
+            False,
+        ),
+        ("await github.rest.issues.get({}).catch(e => { if (e.status === 404) core.setFailed('x') })", False),
+        # ... and never an error caught earlier (every other path fails).
+        (
+            "try { throw 5 } catch {}\n"
+            "try { await github.rest.issues.get({}); core.setFailed('x') }\n"
+            "catch (e) { if (e === 5) core.setFailed('x') }",
+            False,
+        ),
+        (
+            "await Promise.reject(5).catch(() => 1)\n"
+            "try { await github.rest.issues.get({}); core.setFailed('x') }\n"
+            "catch (e) { if (e === 5) core.setFailed('x') }",
+            False,
+        ),
+        (
+            "await Promise.allSettled([Promise.reject(5)])\n"
+            "try { await github.rest.issues.get({}); core.setFailed('x') }\n"
+            "catch (e) { if (e === 5) core.setFailed('x') }",
+            False,
+        ),
+        (
+            "try { try { throw 7 } finally { await github.rest.issues.get({}) } }\n"
+            "catch (e) { if (e === 7) core.setFailed('x') }",
+            False,
+        ),
+    ],
+)
+def test_what_catch_gets(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails

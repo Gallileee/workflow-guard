@@ -15,8 +15,10 @@ the commenter's login are a stranger (equal to no name written down), ``author_a
 is the association given, ``context.eventName`` is ``issue_comment`` and everything else in
 ``context`` is unknown. ``getCollaboratorPermissionLevel`` about the stranger answers
 ``permission``/``role_name`` ``none`` or ``read`` (``user.permissions`` all false but ``pull``)
-or throws (a 404 for someone who isn't a collaborator); any other call answers something
-unknown and may throw. It follows ``const``/``let``/``var`` (with object and array patterns:
+or throws a 404 for someone who isn't a collaborator (an error with ``status`` 404, which
+``catch (e)`` and ``.catch(e => ...)`` get); any other call answers something unknown and may
+throw something unknown. ``throw x`` and ``Promise.reject(x)`` throw ``x``. It follows
+``const``/``let``/``var`` (with object and array patterns:
 ``{ a, b: { c } = {}, ...rest }``, ``[a, , b = 1, ...rest]``; also in parameters and
 ``for...of``), assignments, ``if``/``else``, ``return``, ``throw``, ``try``/``catch``/``finally``,
 ``core.setFailed`` (the step fails at the end), ``core.setOutput``, ``process.exit``, and the
@@ -791,9 +793,20 @@ class _Env:
     outputs: dict[str, object]
     failed: bool  # core.setFailed was called
     asked: bool  # the permission API was asked about the commenter
+    reason: object = UNKNOWN  # on a path that throws: what is thrown (UNKNOWN everywhere else)
 
     def with_name(self, name: str, value: object) -> _Env:
-        return _Env({**self.names, name: value}, self.outputs, self.failed, self.asked)
+        return _Env({**self.names, name: value}, self.outputs, self.failed, self.asked, self.reason)
+
+    def throwing(self, reason: object) -> _Env:
+        """This env on a path that throws ``reason`` (what ``catch`` and ``.catch`` get)."""
+        return _Env(self.names, self.outputs, self.failed, self.asked, reason)
+
+    def caught(self) -> tuple[_Env, object]:
+        """The env with nothing thrown any more, and what was thrown. Every place that stops a
+        throw (``catch``, ``finally``, a rejection handler, ``Promise.allSettled``) takes it out,
+        so a later throw that doesn't say what it throws is UNKNOWN, never an old error."""
+        return self.throwing(UNKNOWN), self.reason
 
     def key(self) -> str:
         return repr(
@@ -802,6 +815,7 @@ class _Env:
                 sorted(self.outputs.items(), key=str),
                 self.failed,
                 self.asked,
+                repr(self.reason),
             )
         )
 
@@ -1049,6 +1063,13 @@ def _stranger_permission() -> list[object]:
         user = {"login": STRANGER, "permissions": permissions}
         answers.append({"data": {"permission": level, "role_name": level, "user": user}})
     return answers
+
+
+def _not_found() -> object:
+    """The error ``getCollaboratorPermissionLevel`` throws for someone who isn't a
+    collaborator: Octokit's ``RequestError`` for a 404 (``error.status``,
+    ``error.response.status``); its message, headers and body aren't known."""
+    return _Context(name="HttpError", status=404.0, response=_Context(status=404.0))
 
 
 # A list of (env, value) on the paths where the expression has a value, and the envs where it
@@ -1377,7 +1398,7 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
 def _back(after: _Env, before: _Env, local: set[str]) -> _Env:
     names = {k: v for k, v in after.names.items() if k not in local}
     names.update({k: v for k, v in before.names.items() if k in local})
-    return _Env(names, after.outputs, after.failed, after.asked)
+    return _Env(names, after.outputs, after.failed, after.asked, after.reason)
 
 
 def _callback(method: str, items: object, fn: _Fn, env: _Env) -> Values:
@@ -1511,13 +1532,13 @@ def _call(node: _Node, env: _Env) -> Values:
 
 def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values:
     if path in (["core", "setFailed"],):
-        return [(_Env(env.names, env.outputs, True, env.asked), UNDEFINED)], []
+        return [(_Env(env.names, env.outputs, True, env.asked, env.reason), UNDEFINED)], []
     if path == ["core", "setOutput"] and len(args) >= 2:
         name = args[0]
         if not isinstance(name, str):
             raise Unsupported("setOutput with an unknown name")
         outputs = {**env.outputs, name: _output_text(args[1])}
-        return [(_Env(env.names, outputs, env.failed, env.asked), UNDEFINED)], []
+        return [(_Env(env.names, outputs, env.failed, env.asked, env.reason), UNDEFINED)], []
     if path and path[0] in ("core", "console") and path[-1] in (
         "info", "debug", "warning", "notice", "error", "log", "warn", "startGroup", "endGroup",
     ):  # fmt: skip
@@ -1537,7 +1558,7 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
     if path == ["Promise", "resolve"]:
         return [(env, args[0] if args else UNDEFINED)], []
     if path == ["Promise", "reject"]:
-        return [], [env]
+        return [], [env.throwing(args[0] if args else UNDEFINED)]
     if path == ["Promise", "allSettled"]:
         return [(env, UNKNOWN)], []  # never rejects (a literal list is followed in _all_settled)
     if path and len(path) == 2 and path[0] == "Object" and path[1] in ("keys", "values", "entries"):
@@ -1558,9 +1579,9 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
         request = args[0] if args else UNKNOWN
         user = request.get("username", UNKNOWN) if isinstance(request, dict) else UNKNOWN
         if user is STRANGER:
-            asked = _Env(env.names, env.outputs, env.failed, True)
+            asked = _Env(env.names, env.outputs, env.failed, True, env.reason)
             values = [(asked, value) for value in _stranger_permission()]
-            return values, [asked]
+            return values, [asked.throwing(_not_found())]
         return [(env, UNKNOWN)], [env]
     # Any other call (github.rest..., require, exec): an unknown answer, and it may throw.
     return [(env, UNKNOWN)], [env]
@@ -1654,13 +1675,13 @@ def _handle(method: str, obj: _Node, arg_nodes: list[_Node], env: _Env) -> Settl
         thrown = thrown + t
 
     outcomes: list[tuple[_Env, object, bool]] = [(e, v, True) for e, v in fulfilled]
-    outcomes += [(e, UNKNOWN, False) for e in rejected]
+    outcomes += [(*e.caught(), False) for e in rejected]  # the handler gets what was thrown
     for e, value, ok in outcomes:
         handlers_out, err = _seq(list(arg_nodes), e, lambda vals: vals)
         thrown = thrown + err
         for e2, fns in handlers_out:
             fns = list(fns) + [UNDEFINED, UNDEFINED]  # type: ignore[arg-type,operator]
-            keep: Settled = ([(e2, value)], [], []) if ok else ([], [e2], [])
+            keep: Settled = ([(e2, value)], [], []) if ok else ([], [e2.throwing(value)], [])
             if method == "finally":
                 # The outcome stays (in the env the handler leaves); a throw in it rejects.
                 fn = fns[0]
@@ -1674,13 +1695,13 @@ def _handle(method: str, obj: _Node, arg_nodes: list[_Node], env: _Env) -> Settl
                 if ok:
                     add(([(e3, value) for e3 in after], err2, []), keep)
                 else:
-                    add(([], after + err2, []), keep)
+                    add(([], [e3.throwing(value) for e3 in after] + err2, []), keep)
                 continue
             if method == "then":
                 fn = fns[0] if ok else fns[1]
             else:  # catch
                 fn = UNDEFINED if ok else fns[0]
-            add(_handler(fn, [value] if ok else [UNKNOWN], e2), keep)
+            add(_handler(fn, [value], e2), keep)
     return _cap(out_f), out_r, thrown
 
 
@@ -1697,7 +1718,9 @@ def _all_settled(items: list[_Node], env: _Env) -> Settled:
             fulfilled, rejected, err = _settle(item, e)
             thrown += err
             nxt += [(e2, [*vals, {"status": "fulfilled", "value": v}]) for e2, v in fulfilled]
-            nxt += [(e2, [*vals, {"status": "rejected", "reason": UNKNOWN}]) for e2 in rejected]
+            for e2 in rejected:
+                e3, reason = e2.caught()
+                nxt.append((e3, [*vals, {"status": "rejected", "reason": reason}]))
         states = _cap(nxt)
     return [(e, vals) for e, vals in states], [], thrown
 
@@ -1800,23 +1823,31 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         return [_End("return", e, v) for e, v in out] + [_End("throw", e) for e in thrown]
     if kind == "throw":
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
-        return [_End("throw", e) for e, _ in out] + [_End("throw", e) for e in thrown]
+        return [_End("throw", e.throwing(v)) for e, v in out] + [_End("throw", e) for e in thrown]
     if kind == "try":
         name, (attempt, handler, final) = stmt.value, stmt.children
         ends = _block(attempt, [env])
         if handler is not None:
             caught = [end.env for end in ends if end.kind == "throw"]
             ends = [end for end in ends if end.kind != "throw"]
-            if caught:
-                start = [e.with_name(str(name), UNKNOWN) if name else e for e in caught]
+            start: list[_Env] = []
+            for e in caught:
+                e, reason = e.caught()
+                start.append(e.with_name(str(name), reason) if name else e)
+            if start:
                 ends += _block(handler, start)
         if final is not None:
             finished: list[_End] = []
             for end in ends:
-                after = _block(final, [end.env])
+                env_in, reason = end.env.caught()
+                after = _block(final, [env_in])
                 for f in after:
-                    # finally falls through: the earlier end stands, with the new state
-                    finished.append(_End(end.kind, f.env, end.value) if f.kind == "normal" else f)
+                    # finally falls through: the earlier end stands (a throw with what it threw),
+                    # with the new state
+                    if f.kind == "normal":
+                        finished.append(_End(end.kind, f.env.throwing(reason), end.value))
+                    else:
+                        finished.append(f)
             ends = finished
         return _dedupe(ends)
     raise Unsupported(kind)
