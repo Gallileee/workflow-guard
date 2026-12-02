@@ -402,8 +402,10 @@ be read or parsed, or bad arguments.
   `context.actor` and the commenter's login are a stranger, `author_association` each
   association that can't write, `context.eventName` is `issue_comment`, the rest of `context`
   unknown. `getCollaboratorPermissionLevel` about the stranger answers `permission`/`role_name`
-  `none` or `read` (`user.permissions` all false but `pull`) or throws a 404; any other call
-  answers something unknown and may throw. It follows `const`/`let` (with object and array
+  `none` or `read` (`user.permissions` all false but `pull`) or throws a 404 (an error with
+  `status` and `response.status` 404, which `catch (e)` and `.catch(e => ...)` get, so
+  `if (e.status === 404) core.setFailed(...)` is followed); any other call answers something
+  unknown and may throw something unknown. `throw x` and `Promise.reject(x)` throw `x`. It follows `const`/`let` (with object and array
   patterns: `{ a: { b } = {}, ...rest }`, `[a, , b = 1, ...rest]`), assignments, `if`/`else`, `return`, `throw`, `try`/`catch`/`finally`,
   `core.setFailed`, `core.setOutput`, `process.exit`, `!`, `&&`, `||`, `??`, `? :`, `===`,
   `+`, template strings, `.includes`, `.toLowerCase` and the like, and `${{ }}` pasted into the

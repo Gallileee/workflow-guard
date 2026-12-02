@@ -4,7 +4,42 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.39.0 — WG010: `.catch()`, `.then()` and `Promise.allSettled` in github-script checks
+## v0.40.0 — WG010: what `catch` gets in github-script checks
+
+### A check that reads the 404 is followed
+
+A github-script permission check often tells the 404 a non-collaborator gets apart from other
+errors:
+
+```js
+try {
+  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+    ...context.repo,
+    username: context.actor,
+  })
+  if (data.permission !== 'admin') core.setFailed('no')
+} catch (error) {
+  if (error.status === 404) core.setFailed('not a collaborator')
+  else core.warning(`could not check: ${error.message}`)
+}
+```
+
+The JavaScript evaluator gave `catch` an unknown error, so `error.status === 404` went both
+ways, the `else` let the stranger through and the step was taken for one that may not stop
+them. Now what is thrown travels with the path that throws it:
+
+- `getCollaboratorPermissionLevel` about the commenter throws an error with `status` and
+  `response.status` 404 (its message isn't known); any other call throws something unknown;
+- `throw x` and `Promise.reject(x)` throw `x`;
+- `catch (e)`, `.catch(e => ...)`, `.then(ok, fail)` and `Promise.allSettled`'s `reason` get
+  it; a handler that isn't there and `finally` pass it on;
+- once caught it's gone: a later throw that doesn't say what it throws is unknown, never an
+  earlier error.
+
+A check that only throws other errors again (`if (e.status !== 404) throw e`) swallows the
+stranger's 404 and is still reported.
+
+## v0.39.0 — WG010: `.catch()`, `.then()` and `Promise.allSettled` in github-script checks (2026-11-30)
 
 ### A 404 swallowed by `.catch()` no longer counts as a throw
 
