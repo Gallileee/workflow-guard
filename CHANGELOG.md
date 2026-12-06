@@ -33,6 +33,8 @@ it wasn't reported. Now:
   `p.then`/`.catch`/`.finally`, `Promise.allSettled([p])` and `Promise.all([p, q])` (the
   values in order, or the rejection; with two different reasons, an unknown one) handle it,
   and a handler that returns a kept promise passes on its outcome;
+- a call written inside `Promise.all([...])` that rejects now rejects the whole, so
+  `Promise.all([...]).catch(...)` sees the 404 (it used to be thrown where the call stood);
 - `return p` at the top: github-script awaits it, so a rejection fails the step;
 - without `await` a promise is an object like any other (`p.data` is `undefined`).
 

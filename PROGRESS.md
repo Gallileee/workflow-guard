@@ -19,16 +19,19 @@ Done:
   splits the path into fulfilled/rejected and moves the reason into the promise (`caught()`);
   `await`, the end of `_settle` (names, handler results, async returns), `Promise.all` and a
   top-level `return` unwrap it. A name of the script's own (`const github = {...}`) isn't kept.
-- Tests: 41 more in `test_jscript.py` (8 checks that fail on a no, 4 that let the stranger
-  through, 29 semantics cases with "only there" twins); 1414 in total. 14 of them fail on main.
+- Found in review: a call inside `Promise.all([...])` was thrown where it stood, so
+  `.catch` on the whole never saw the 404. `_all` settles a literal list like `_all_settled`
+  (every element evaluated; rejected if any rejects; two different reasons → unknown).
+- Tests: 47 more in `test_jscript.py` (8 checks that fail on a no, 6 that let the stranger
+  through, 33 semantics cases with "only there" twins); 1420 in total. 14 of them fail on main.
 - README (How it works, limits), CHANGELOG v0.41.0, version 0.41.0, v0.40.0 heading dated.
 
 What the corpora showed: no change (no corpus check keeps a promise in a name).
 
 Verified locally:
-- `pytest -q -W error`: 1414 passed. `ruff check`, `ruff format --check`: clean.
+- `pytest -q -W error`: 1420 passed. `ruff check`, `ruff format --check`: clean.
 - All three corpora: same output as main (v0.40.0), 0 diff lines.
-- Mutation checks: 13 mutants, all killed, baseline green. Four survived the first round
+- Mutation checks: 16 mutants, all killed, baseline green. Four survived the first round
   (handler chains and async function expressions not kept, the reason left in the env, a
   shadowing `github` name) and got their own tests.
 - LESSON: the mutation runner's baseline came back red with a relative root path (PYTHONPATH

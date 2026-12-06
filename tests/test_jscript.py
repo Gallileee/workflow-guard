@@ -759,6 +759,10 @@ def test_kept_promises_in_checks_that_fail_on_a_no(script):
         KEPT + "const [r] = await Promise.allSettled([p])\nif (r.status === 'fulfilled') core.setFailed('x')",
         KEPT + "try { await p; core.setFailed('answered') } catch (e) { if (e.status !== 404) throw e }",
         KEPT + "let ok = true\nawait p.then(() => { ok = false }, () => {})\nif (!ok) core.setFailed('x')",
+        # A call inside Promise.all rejects the whole, which .catch sees (kept or not).
+        f"const r = await Promise.all([{PERMISSION}]).catch(() => null)\nif (r) core.setFailed('x')",
+        f"const all = Promise.all([{PERMISSION}])\nconst r = await all.catch(() => null)\n"
+        "if (r) core.setFailed('x')",
     ],
 )
 def test_kept_promises_that_let_a_stranger_through(script):
@@ -831,6 +835,18 @@ def test_kept_promises_that_let_a_stranger_through(script):
             "const a = Promise.resolve(1)\nconst b = Promise.reject(2)\n"
             "const [r, s] = await Promise.allSettled([a, b])\n"
             "if (r.value === 1 && s.reason === 2) core.setFailed('x')",
+            True,
+        ),
+        (THREW % "await Promise.all([Promise.resolve(1), Promise.reject(2)]).catch(() => 1)", True),
+        (THREW % "await Promise.all([Promise.resolve(1), undefined.x]).catch(() => 1)", False),
+        (
+            "await Promise.all([Promise.reject(1), Promise.reject(2)])\n"
+            ".catch(e => { if (e === 1) core.setFailed('x') })",
+            False,
+        ),
+        (
+            "const v = await Promise.all([Promise.resolve(1), 2]).catch(() => 0)\n"
+            "if (v[0] === 1 && v[1] === 2) core.setFailed('x')",
             True,
         ),
         # github-script awaits what the script returns.

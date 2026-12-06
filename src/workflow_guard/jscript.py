@@ -28,9 +28,9 @@ expressions around them: ``!``, ``&&``, ``||``, ``??``, ``? :``, ``===``/``!==``
 ``Object.keys``/``values``/``entries``, and promises: ``.then``/``.catch``/``.finally`` run their
 handler on the outcome, ``Promise.allSettled`` (a literal list), ``Promise.resolve``/``reject``
 (see ``_settle`` for what rejects and what throws), and a promise kept in a name
-(``const p = github.rest...()``, see ``_kept``) until it's awaited or handled. A condition it can't decide goes both
-ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow functions with an
-expression or a block) run where they are called, with their own parameters and declarations
+(``const p = github.rest...()``, see ``_kept``) until it's awaited or handled. A condition it
+can't decide goes both ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow
+functions with an expression or a block) run where they are called, with their own parameters and declarations
 (``async``/``await`` change nothing here); ``.some``, ``.every``, ``.find``, ``.findIndex``,
 ``.filter``, ``.map`` and ``.forEach`` call their callback for each element of a known list (on
 an unknown one: zero or one call, and an unknown result). ``for (const x of list)`` runs once
@@ -96,8 +96,10 @@ def run(script: str, values: Mapping[int, object], association: str, encoding: s
     awaited: list[_End] = []
     for end in ends:  # github-script awaits what the script returns
         if end.kind == "return" and isinstance(end.value, _Promise):
-            (ok, value), env_ = (end.value.ok, end.value.value), end.env
-            awaited.append(_End("return", env_, value) if ok else _End("throw", env_.throwing(value)))
+            p = end.value
+            awaited.append(
+                _End("return", end.env, p.value) if p.ok else _End("throw", end.env.throwing(p.value))
+            )
         else:
             awaited.append(end)
     ends = awaited
@@ -1595,8 +1597,7 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
         # differ, depends on timing).
         reasons = [v.value for v in args[0] if isinstance(v, _Promise) and not v.ok]
         if reasons:
-            same = all(r is reasons[0] or repr(r) == repr(reasons[0]) for r in reasons)
-            return [], [env.throwing(reasons[0] if same else UNKNOWN)]
+            return [], [env.throwing(_first_reason(reasons))]
         return [(env, [v.value if isinstance(v, _Promise) else v for v in args[0]])], []
     if path == ["Promise", "resolve"]:
         return [(env, args[0] if args else UNDEFINED)], []
@@ -1660,6 +1661,8 @@ def _settle_raw(node: _Node, env: _Env) -> Settled:
         path = _callee_path(callee)
         if path == ["Promise", "allSettled"] and len(arg_nodes) == 1 and arg_nodes[0].kind == "array":
             return _all_settled(list(arg_nodes[0].children), env)
+        if path == ["Promise", "all"] and len(arg_nodes) == 1 and arg_nodes[0].kind == "array":
+            return _all(list(arg_nodes[0].children), env)
         held = env.names.get(path[0]) if path else None
         if callee.kind == "function" or (callee.kind == "name" and isinstance(held, _Fn)):
             return _settle_invoke(callee, arg_nodes, env)
@@ -1799,6 +1802,35 @@ def _all_settled(items: list[_Node], env: _Env) -> Settled:
                 nxt.append((e3, [*vals, {"status": "rejected", "reason": reason}]))
         states = _cap(nxt)
     return [(e, vals) for e, vals in states], [], thrown
+
+
+def _first_reason(reasons: list[object]) -> object:
+    """Why ``Promise.all`` rejects: the reason, or UNKNOWN if two differ (the first to settle
+    wins, and that depends on timing)."""
+    same = all(r is reasons[0] or repr(r) == repr(reasons[0]) for r in reasons)
+    return reasons[0] if same else UNKNOWN
+
+
+def _all(items: list[_Node], env: _Env) -> Settled:
+    """``Promise.all([...])``: the values in order, or rejected when an element rejects (every
+    element is still evaluated: the list is built before ``Promise.all`` runs)."""
+    states: list[tuple[_Env, list[object], list[object]]] = [(env, [], [])]
+    thrown: list[_Env] = []
+    for item in items:
+        if item.kind == "spread":
+            raise Unsupported("a spread in Promise.all")
+        nxt: list[tuple[_Env, list[object], list[object]]] = []
+        for e, vals, reasons in states:
+            fulfilled, rejected, err = _settle(item, e)
+            thrown += err
+            nxt += [(e2, [*vals, v], reasons) for e2, v in fulfilled]
+            for e2 in rejected:
+                e3, reason = e2.caught()
+                nxt.append((e3, vals, [*reasons, reason]))
+        states = _cap(nxt)
+    fulfilled_all = [(e, vals) for e, vals, reasons in states if not reasons]
+    rejected_all = [e.throwing(_first_reason(reasons)) for e, _, reasons in states if reasons]
+    return fulfilled_all, rejected_all, thrown
 
 
 def _exit(node: _Node, env: _Env) -> list[_End] | None:
