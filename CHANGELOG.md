@@ -4,7 +4,44 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.40.0 — WG010: what `catch` gets in github-script checks
+## v0.41.0 — WG010: promises kept in a name in github-script checks
+
+### A call started first and awaited later is followed
+
+A github-script check can start the permission call and handle its promise later:
+
+```js
+const perm = github.rest.repos.getCollaboratorPermissionLevel({
+  ...context.repo,
+  username: context.actor,
+})
+const issue = github.rest.issues.get({ ...context.repo, issue_number: context.issue.number })
+const [{ data }] = await Promise.all([perm, issue])
+if (data.permission !== 'admin') core.setFailed('no')
+```
+
+The JavaScript evaluator took every call as awaited where it stood, so the 404 a
+non-collaborator gets was thrown at `const perm = ...`. A check like
+`const r = await perm.catch(() => null)` then looked as if it stopped the stranger even
+where the `null` let them through: the step was taken for one that fails, and the job behind
+it wasn't reported. Now:
+
+- `const p = <promise>` (a `github` API call, `Promise.resolve`/`reject`/`all`/`allSettled`,
+  a `.then`/`.catch`/`.finally` chain, a call to an `async` function of the script) keeps the
+  promise: it is fulfilled or rejected on each path, and the 404's reason goes with it;
+- `await p` gives its value or throws its reason, every time it's awaited;
+  `p.then`/`.catch`/`.finally`, `Promise.allSettled([p])` and `Promise.all([p, q])` (the
+  values in order, or the rejection; with two different reasons, an unknown one) handle it,
+  and a handler that returns a kept promise passes on its outcome;
+- a call written inside `Promise.all([...])` that rejects now rejects the whole, so
+  `Promise.all([...]).catch(...)` sees the 404 (it used to be thrown where the call stood);
+- `return p` at the top: github-script awaits it, so a rejection fails the step;
+- without `await` a promise is an object like any other (`p.data` is `undefined`).
+
+A kept promise that rejects and is never handled isn't taken as failing the step; other
+calls (`require('fs')`, `exec.exec(...)`) stay values.
+
+## v0.40.0 — WG010: what `catch` gets in github-script checks (2026-12-05)
 
 ### A check that reads the 404 is followed
 

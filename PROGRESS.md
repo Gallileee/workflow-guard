@@ -1,5 +1,42 @@
 # Progress log
 
+## 2026-12-06 (scheduled run): promises kept in a name in jscript
+
+Why: next step 2 (first half). The evaluator took every call as awaited where it stood, so
+`const p = <permission call>` threw the 404 at the declaration. A check that handles it later
+(`const r = await p.catch(() => null); if (r && ...) core.setFailed('no')`) then looked as if
+it stopped the stranger on every path, though the `null` lets them through: a missed finding.
+
+Acceptance criteria (docs/plans/2026-12-06-kept-promises.md):
+- `const p = <promise>` then `await p`, `p.catch`/`.then`/`.finally`, `Promise.allSettled([p])`,
+  `Promise.all([p, q])` decide as the call written in place; the 404's reason goes with `p`.
+- Without `await` a promise is an object (`p.data` undefined, truthy); awaited twice it gives
+  the same value or the same throw; `return p` is awaited by github-script.
+- A rejected promise never handled doesn't count as failing; `require()`/`exec` stay values.
+
+Done:
+- `jscript.py`: `_Promise(ok, value)`, `_unwrap`, `_kept`; a declaration with a plain name
+  splits the path into fulfilled/rejected and moves the reason into the promise (`caught()`);
+  `await`, the end of `_settle` (names, handler results, async returns), `Promise.all` and a
+  top-level `return` unwrap it. A name of the script's own (`const github = {...}`) isn't kept.
+- Found in review: a call inside `Promise.all([...])` was thrown where it stood, so
+  `.catch` on the whole never saw the 404. `_all` settles a literal list like `_all_settled`
+  (every element evaluated; rejected if any rejects; two different reasons → unknown).
+- Tests: 47 more in `test_jscript.py` (8 checks that fail on a no, 6 that let the stranger
+  through, 33 semantics cases with "only there" twins); 1420 in total. 14 of them fail on main.
+- README (How it works, limits), CHANGELOG v0.41.0, version 0.41.0, v0.40.0 heading dated.
+
+What the corpora showed: no change (no corpus check keeps a promise in a name).
+
+Verified locally:
+- `pytest -q -W error`: 1420 passed. `ruff check`, `ruff format --check`: clean.
+- All three corpora: same output as main (v0.40.0), 0 diff lines.
+- Mutation checks: 16 mutants, all killed, baseline green. Four survived the first round
+  (handler chains and async function expressions not kept, the reason left in the env, a
+  shadowing `github` name) and got their own tests.
+- LESSON: the mutation runner's baseline came back red with a relative root path (PYTHONPATH
+  resolved against the child's cwd, so the installed main code ran): pass absolute paths.
+
 ## 2026-12-02 (scheduled run): what catch gets in jscript
 
 Why: next step 2 (the `reason.status` half). A permission check that tells the 404 apart from
@@ -1599,11 +1636,11 @@ Environment note: the scoop-installed Python 3.12 can't create a venv on this ma
 
 ## Next steps (in order)
 
-1. Tag `v0.40.0` on the merge commit and publish its release from CHANGELOG.md (needs the
+1. Tag `v0.41.0` on the merge commit and publish its release from CHANGELOG.md (needs the
    owner's OK).
-2. `jscript.py`: promises kept in a name and handled later (`const p = call(); await
-   p.catch(...)`), then `require()`d helper scripts of the checked repository
-   (`require('./.github/scripts/check.js')`).
+2. `jscript.py`: `require()`d helper scripts of the checked repository
+   (`require('./.github/scripts/check.js')`); then promises kept by an assignment
+   (`let p; p = call()`).
 3. WG005: a label gate with a step that removes the label (`labeled` + `actions-ecosystem/
    action-remove-labels` before the checkout) as a recognised pattern, with a note on the
    remaining race.

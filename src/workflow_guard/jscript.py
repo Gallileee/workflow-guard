@@ -27,9 +27,10 @@ expressions around them: ``!``, ``&&``, ``||``, ``??``, ``? :``, ``===``/``!==``
 ``.endsWith``, ``String``/``Boolean``/``JSON.stringify``, ``Promise.all`` (the list it's given),
 ``Object.keys``/``values``/``entries``, and promises: ``.then``/``.catch``/``.finally`` run their
 handler on the outcome, ``Promise.allSettled`` (a literal list), ``Promise.resolve``/``reject``
-(see ``_settle`` for what rejects and what throws). A condition it can't decide goes both
-ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow functions with an
-expression or a block) run where they are called, with their own parameters and declarations
+(see ``_settle`` for what rejects and what throws), and a promise kept in a name
+(``const p = github.rest...()``, see ``_kept``) until it's awaited or handled. A condition it
+can't decide goes both ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow
+functions with an expression or a block) run where they are called, with their own parameters and declarations
 (``async``/``await`` change nothing here); ``.some``, ``.every``, ``.find``, ``.findIndex``,
 ``.filter``, ``.map`` and ``.forEach`` call their callback for each element of a known list (on
 an unknown one: zero or one call, and an unknown result). ``for (const x of list)`` runs once
@@ -92,6 +93,16 @@ def run(script: str, values: Mapping[int, object], association: str, encoding: s
             raise Unsupported("break outside a loop")
     except (Unsupported, RecursionError):
         return None
+    awaited: list[_End] = []
+    for end in ends:  # github-script awaits what the script returns
+        if end.kind == "return" and isinstance(end.value, _Promise):
+            p = end.value
+            awaited.append(
+                _End("return", end.env, p.value) if p.ok else _End("throw", end.env.throwing(p.value))
+            )
+        else:
+            awaited.append(end)
+    ends = awaited
     successes: list[dict[str, object]] = []
     for end in ends:
         if end.kind in ("throw", "exit_fail") or end.env.failed:
@@ -830,6 +841,32 @@ class _Fn:
         return f"<function {id(self)}>"
 
 
+class _Promise:
+    """A promise kept in a name (``const p = github.rest...()``), already settled on this path:
+    fulfilled with ``value`` or rejected with it. Without ``await`` it's an object like any
+    other (``p.data`` is undefined)."""
+
+    def __init__(self, ok: bool, value: object) -> None:
+        self.ok, self.value = ok, value
+
+    def __repr__(self) -> str:
+        return f"<promise {'fulfilled' if self.ok else 'rejected'} {self.value!r}>"
+
+
+def _unwrap(values: list[tuple[_Env, object]]) -> tuple[list[tuple[_Env, object]], list[_Env]]:
+    """What awaiting each value gives: a kept promise's value, or a throw with its reason."""
+    fulfilled: list[tuple[_Env, object]] = []
+    rejected: list[_Env] = []
+    for e, v in values:
+        if not isinstance(v, _Promise):
+            fulfilled.append((e, v))
+        elif v.ok:
+            fulfilled.append((e, v.value))
+        else:
+            rejected.append(e.throwing(v.value))
+    return fulfilled, rejected
+
+
 _DEPTH: list[int] = [0]  # how many calls deep (one run at a time)
 _MAX_DEPTH = 8
 _MAX_ROUNDS = 8
@@ -1235,7 +1272,9 @@ def _template_value(parts: list[object], env: _Env) -> Values:
 def _unary(node: _Node, env: _Env) -> Values:
     op = node.value
     if op == "await":
-        return _eval(node.children[0], env)
+        out, thrown = _eval(node.children[0], env)
+        fulfilled, rejected = _unwrap(out)
+        return fulfilled, thrown + rejected
     if op == "++":
         raise Unsupported("++")
 
@@ -1553,8 +1592,13 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
     if path == ["JSON", "stringify"] and args:
         return [(env, _json(args[0]))], []
     if path == ["Promise", "all"] and args and isinstance(args[0], list):
-        # `await` changes nothing here: the calls in the list already ran (and may have thrown)
-        return [(env, args[0])], []
+        # `await` changes nothing here: the calls in the list already ran (and may have thrown);
+        # a kept promise in it gives its value, or rejects the whole (with which reason, if two
+        # differ, depends on timing).
+        reasons = [v.value for v in args[0] if isinstance(v, _Promise) and not v.ok]
+        if reasons:
+            return [], [env.throwing(_first_reason(reasons))]
+        return [(env, [v.value if isinstance(v, _Promise) else v for v in args[0]])], []
     if path == ["Promise", "resolve"]:
         return [(env, args[0] if args else UNDEFINED)], []
     if path == ["Promise", "reject"]:
@@ -1596,6 +1640,14 @@ _SYNC_GLOBALS = {"core", "console", "String", "Boolean", "JSON", "Object", "proc
 
 
 def _settle(node: _Node, env: _Env) -> Settled:
+    """``node`` as a promise; a kept promise it gives (from a name, a handler or an ``async``
+    function) is followed in its place."""
+    fulfilled, rejected, thrown = _settle_raw(node, env)
+    out, more = _unwrap(fulfilled)
+    return out, rejected + more, thrown
+
+
+def _settle_raw(node: _Node, env: _Env) -> Settled:
     """``node`` as a promise, for ``.then``/``.catch``/``.finally`` and ``Promise.allSettled``.
 
     An API call (or any call not followed), ``Promise.reject`` and an ``async`` function reject
@@ -1609,6 +1661,8 @@ def _settle(node: _Node, env: _Env) -> Settled:
         path = _callee_path(callee)
         if path == ["Promise", "allSettled"] and len(arg_nodes) == 1 and arg_nodes[0].kind == "array":
             return _all_settled(list(arg_nodes[0].children), env)
+        if path == ["Promise", "all"] and len(arg_nodes) == 1 and arg_nodes[0].kind == "array":
+            return _all(list(arg_nodes[0].children), env)
         held = env.names.get(path[0]) if path else None
         if callee.kind == "function" or (callee.kind == "name" and isinstance(held, _Fn)):
             return _settle_invoke(callee, arg_nodes, env)
@@ -1629,6 +1683,31 @@ def _settle(node: _Node, env: _Env) -> Settled:
             return fulfilled, rejected, thrown
     out, thrown = _eval(node, env)
     return out, [e for e, v in out if v is UNKNOWN], thrown
+
+
+def _kept(node: _Node, env: _Env) -> bool:
+    """Is ``node`` (not awaited) a promise worth keeping: a ``github`` API call, a ``Promise``
+    call, a ``.then``/``.catch``/``.finally`` chain or a call to an ``async`` function of the
+    script? Other calls (``require``, ``exec.exec``) stay values."""
+    if node.kind != "call":
+        return False
+    callee = node.children[0]
+    if callee.kind == "member" and str(callee.value) in _HANDLERS:
+        return True
+    if callee.kind == "function":
+        return bool(callee.children[3])  # (params, body, is_block, is_async)
+    path = _callee_path(callee)
+    if not path:
+        return False
+    held = env.names.get(path[0])
+    if len(path) == 1:
+        return isinstance(held, _Fn) and held.is_async
+    if held is not None:
+        return False  # a name of the script's own, not the github or Promise global
+    return path[0] == "github" or (len(path) == 2 and path == ["Promise", path[1]] and path[1] in _KEEP)
+
+
+_KEEP = {"resolve", "reject", "all", "allSettled"}
 
 
 def _settle_invoke(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Settled:
@@ -1725,6 +1804,35 @@ def _all_settled(items: list[_Node], env: _Env) -> Settled:
     return [(e, vals) for e, vals in states], [], thrown
 
 
+def _first_reason(reasons: list[object]) -> object:
+    """Why ``Promise.all`` rejects: the reason, or UNKNOWN if two differ (the first to settle
+    wins, and that depends on timing)."""
+    same = all(r is reasons[0] or repr(r) == repr(reasons[0]) for r in reasons)
+    return reasons[0] if same else UNKNOWN
+
+
+def _all(items: list[_Node], env: _Env) -> Settled:
+    """``Promise.all([...])``: the values in order, or rejected when an element rejects (every
+    element is still evaluated: the list is built before ``Promise.all`` runs)."""
+    states: list[tuple[_Env, list[object], list[object]]] = [(env, [], [])]
+    thrown: list[_Env] = []
+    for item in items:
+        if item.kind == "spread":
+            raise Unsupported("a spread in Promise.all")
+        nxt: list[tuple[_Env, list[object], list[object]]] = []
+        for e, vals, reasons in states:
+            fulfilled, rejected, err = _settle(item, e)
+            thrown += err
+            nxt += [(e2, [*vals, v], reasons) for e2, v in fulfilled]
+            for e2 in rejected:
+                e3, reason = e2.caught()
+                nxt.append((e3, vals, [*reasons, reason]))
+        states = _cap(nxt)
+    fulfilled_all = [(e, vals) for e, vals, reasons in states if not reasons]
+    rejected_all = [e.throwing(_first_reason(reasons)) for e, _, reasons in states if reasons]
+    return fulfilled_all, rejected_all, thrown
+
+
 def _exit(node: _Node, env: _Env) -> list[_End] | None:
     """``process.exit(code)`` as a statement of its own."""
     call = node.children[0] if node.kind == "unary" and node.value == "await" else node
@@ -1797,6 +1905,16 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         (target,) = stmt.children
         if stmt.value is None:
             return [_End("normal", _bind(target, UNDEFINED, env))]
+        if target.kind == "name" and _kept(stmt.value, env):  # type: ignore[arg-type]
+            # The promise settles now, on each path; its rejection waits in the name.
+            fulfilled, rejected, thrown = _settle(stmt.value, env)  # type: ignore[arg-type]
+            name = str(target.value)
+            ends = [_End("throw", e) for e in thrown]
+            ends += [_End("normal", e.with_name(name, _Promise(True, v))) for e, v in fulfilled]
+            for e in rejected:
+                e2, reason = e.caught()
+                ends.append(_End("normal", e2.with_name(name, _Promise(False, reason))))
+            return ends
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
         ends = [_End("throw", e) for e in thrown]
         for e, v in out:
