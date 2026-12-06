@@ -713,3 +713,145 @@ def test_a_check_that_swallows_the_404():
 def test_what_catch_gets(script, fails):
     r = run(script, {}, "NONE")
     assert r is not None and r.fails is fails
+
+
+KEPT = f"const p = {PERMISSION}\n"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The call starts first and its promise is handled later.
+        KEPT + "const { data } = await p\nif (data.permission !== 'admin') core.setFailed('no')",
+        KEPT + "const res = await p.catch(() => null)\n"
+        "if (!res || res.data.permission !== 'admin') core.setFailed('no')",
+        KEPT + "const level = await p.then(r => r.data.permission, () => 'none')\n"
+        "if (level !== 'write') throw new Error('no')",
+        KEPT + "const [r] = await Promise.allSettled([p])\n"
+        "if (r.status !== 'fulfilled' || r.value.data.permission !== 'admin') core.setFailed('no')",
+        KEPT + "const issue = github.rest.issues.get({ ...context.repo, issue_number: 1 })\n"
+        "const [perm] = await Promise.all([p, issue])\n"
+        "if (perm.data.permission !== 'admin') core.setFailed('no')",
+        # The 404 travels with the promise.
+        KEPT + "try {\n  const { data } = await p\n  if (data.permission !== 'admin') core.setFailed('no')\n"
+        "} catch (e) {\n  if (e.status === 404) core.setFailed('not a collaborator')\n"
+        "  else core.warning('could not check')\n}",
+        KEPT + "const level = await p.then(r => r.data.permission)"
+        ".catch(e => e.status === 404 ? 'none' : 'unknown')\n"
+        "if (level === 'none' || level === 'read') core.setFailed('no')",
+        # Kept by an async helper and awaited by the caller.
+        f"async function level() {{ const q = {PERMISSION}\n  return (await q).data.permission }}\n"
+        "if ((await level().catch(() => 'none')) !== 'admin') core.setFailed('no')",
+    ],
+)
+def test_kept_promises_in_checks_that_fail_on_a_no(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The 404 is handled where the promise is used, not where the call starts.
+        # Only the 404 path gets through each of these: it has to survive the declaration.
+        KEPT + "const r = await p.catch(() => null)\nif (r) core.setFailed('answered')",
+        KEPT + "const [r] = await Promise.allSettled([p])\nif (r.status === 'fulfilled') core.setFailed('x')",
+        KEPT + "try { await p; core.setFailed('answered') } catch (e) { if (e.status !== 404) throw e }",
+        KEPT + "let ok = true\nawait p.then(() => { ok = false }, () => {})\nif (!ok) core.setFailed('x')",
+    ],
+)
+def test_kept_promises_that_let_a_stranger_through(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (False, True)
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # Without await a promise is an object: no data on it, and truthy.
+        ("const p = Promise.resolve({ data: 1 })\nif (p.data === undefined) core.setFailed('x')", True),
+        ("const p = Promise.resolve(0)\nif (p) core.setFailed('x')", True),
+        # Awaited twice: the same value, or the same throw.
+        ("const p = Promise.resolve(2)\nif ((await p) === 2 && (await p) === 2) core.setFailed('x')", True),
+        (
+            "const p = Promise.reject(3)\nlet n = 0\ntry { await p } catch { n = n + 1 }\n"
+            "try { await p } catch (e) { if (e === 3) n = n + 1 }\nif (n === 2) core.setFailed('x')",
+            True,
+        ),
+        # The rejection waits for the await: it throws there, not where the call starts.
+        ("const p = Promise.reject(1)\n" + THREW % "await p", False),
+        ("const p = Promise.reject(1)\ncore.setFailed('x')\nawait p.catch(() => 1)", True),
+        (THREW % "const p = Promise.reject(1)", True),
+        ("const p = Promise.reject(1)\ntry { await p } catch {}", False),
+        ("const p = github.rest.issues.get({})\nawait p.catch(() => 1)", False),
+        (THREW % "const p = Promise.reject(1).finally(() => {})", True),
+        (THREW % "const p = (async () => { throw 1 })()", True),
+        # The reason lives in the promise, never in a later throw that doesn't say what it throws.
+        (
+            "const p = Promise.reject(5)\n"
+            "try { await github.rest.issues.get({}); core.setFailed('x') }\n"
+            "catch (e) { if (e === 5) core.setFailed('x') }",
+            False,
+        ),
+        # A name of the script's own isn't the github global (its answer is unknown, not a promise).
+        (
+            "const github = { x: () => 5 }\nconst v = github.x()\n"
+            "if (v.data === undefined) core.setFailed('x')",
+            False,
+        ),
+        # Handlers on a kept promise, and a handler that returns one.
+        ("const p = Promise.reject(4)\nawait p.catch(e => { if (e === 4) core.setFailed('x') })", True),
+        ("const p = Promise.reject(4)\nawait p.then(null, e => { if (e === 4) core.setFailed('x') })", True),
+        ("const p = Promise.reject(5)\n" + THREW % "await Promise.resolve(1).then(() => p)", False),
+        (
+            "const p = Promise.resolve(5)\n"
+            "if ((await Promise.resolve(1).then(() => p)) === 5) core.setFailed('x')",
+            True,
+        ),
+        # Promise.all: the values in order, or the rejection (unknown if two differ).
+        (
+            "const a = Promise.resolve(1)\nconst b = Promise.resolve(2)\n"
+            "const [x, y] = await Promise.all([a, b])\nif (x === 1 && y === 2) core.setFailed('x')",
+            True,
+        ),
+        (
+            "const a = Promise.resolve(1)\nconst b = Promise.reject(2)\n"
+            "try { await Promise.all([a, b]) } catch (e) { if (e === 2) core.setFailed('x') }",
+            True,
+        ),
+        (
+            "const a = Promise.reject(1)\nconst b = Promise.reject(2)\n"
+            "try { await Promise.all([a, b]); core.setFailed('x') }\n"
+            "catch (e) { if (e === 1) core.setFailed('x') }",
+            False,
+        ),
+        (
+            "const a = Promise.resolve(1)\nconst b = Promise.reject(2)\n"
+            "const [r, s] = await Promise.allSettled([a, b])\n"
+            "if (r.value === 1 && s.reason === 2) core.setFailed('x')",
+            True,
+        ),
+        # github-script awaits what the script returns.
+        ("const p = Promise.reject(1)\nreturn p", True),
+        ("const p = Promise.resolve(1)\nreturn p", False),
+        # A rejected promise nobody handles is not taken as failing the step.
+        ("const p = Promise.reject(1)", False),
+        # An async function of the script; its promise kept and awaited later.
+        ("async function f() { throw 6 }\nconst p = f()\n" + THREW % "await p", False),
+        ("async function f() { throw 6 }\nconst p = f()\nawait p.catch(() => 1)", False),
+        # Kept in a loop: still followed.
+        (
+            "for (const x of [1, 2]) {\n  const p = Promise.reject(x)\n"
+            "  await p.catch(e => { if (e === 2) core.setFailed('x') })\n}",
+            True,
+        ),
+        # Calls that aren't promises stay what they were.
+        ("const fs = require('fs')\nif (fs.existsSync('x')) core.setFailed('x')", False),
+        ("const n = String(1)\nif (n === '1') core.setFailed('x')", True),
+    ],
+)
+def test_kept_promises(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
