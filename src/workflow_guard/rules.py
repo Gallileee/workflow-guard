@@ -860,7 +860,7 @@ def _asks(step: Step) -> bool | None:
         return switch is None or _truthy(step.with_value(switch[0])) == switch[1]
     run = scalar(get(step.node, "run")) or ""
     text = run + (step.with_value("script") or "")
-    if not _PERMISSION_API.search(text + _required_text(step)):
+    if not _PERMISSION_API.search(text) and not _PERMISSION_API.search(_required_text(step)):
         return None
     shell = (scalar(get(step.node, "shell")) or "bash").split()[0].lower()
     if run and shell in ("bash", "sh"):
@@ -934,6 +934,11 @@ def _required_text(step: Step) -> str:
     script = step.with_value("script")
     if not _is_github_script(step) or not script or step.repo is None:
         return ""
+    return _required_files(script, step.repo)
+
+
+@lru_cache(maxsize=256)
+def _required_files(script: str, repo: str) -> str:
     texts: list[str] = []
     todo, seen = jscript.required(script), set()
     while todo and len(seen) < _MAX_FILES:
@@ -941,7 +946,7 @@ def _required_text(step: Step) -> str:
         if path in seen:
             continue
         seen.add(path)
-        if (text := _repo_file(step.repo, path)) is not None:
+        if (text := _repo_file(repo, path)) is not None:
             texts.append(text)
             todo += jscript.required(text, posixpath.dirname(path))
     return "\n".join(texts)

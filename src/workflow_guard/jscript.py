@@ -51,6 +51,7 @@ import posixpath
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from .conditions import STRANGER, UNKNOWN
 
@@ -1142,11 +1143,12 @@ def _eval(node: _Node, env: _Env) -> Values:
             return [(env, env.names[name])], []
         return [(env, UNKNOWN)], []  # github, core, process, require... or an unknown global
     if kind == "member":
-        path = _callee_path(node)
-        if path == ["process", "env", "GITHUB_WORKSPACE"] and "process" not in env.names:
-            return [(env, _WORKSPACE)], []
-        if path == ["module", "exports"] and env.names.get("module") is _MODULE:
-            return [(env, env.names[_EXPORTED])], []
+        if node.value in ("GITHUB_WORKSPACE", "exports"):
+            path = _callee_path(node)
+            if path == ["process", "env", "GITHUB_WORKSPACE"] and "process" not in env.names:
+                return [(env, _WORKSPACE)], []
+            if path == ["module", "exports"] and env.names.get("module") is _MODULE:
+                return [(env, env.names[_EXPORTED])], []
         return _map1(node.children[0], env, lambda v: _member(v, node.value))
     if kind == "optmember":
         return _map1(
@@ -2190,14 +2192,11 @@ def required(text: str, home: str = "") -> list[str]:
     """The repository paths a script in ``home`` may require (``require('./x')`` may be
     ``x`` or ``x.js``), for reading the files ahead of ``run``."""
     paths: list[str] = []
-    for m in _REQUIRE.finditer(text):
-        spec = m.group(1) if m.group(1) is not None else m.group(2)
-        if spec is None:
-            spec = _WORKSPACE + m.group(3)
-        path = resolve(spec, home)
-        if path is not None:
-            paths += [path + ext for ext in _EXTENSIONS if path + ext not in paths]
-    return paths
+    for single, double, workspace in _REQUIRE.findall(text):
+        spec = _WORKSPACE + workspace if workspace else single or double
+        if (path := resolve(spec, home)) is not None:
+            paths += [path + ext for ext in _EXTENSIONS]
+    return list(dict.fromkeys(paths))
 
 
 def _require(spec: str) -> object:
@@ -2223,9 +2222,10 @@ def _require(spec: str) -> object:
 def _load(path: str, text: str) -> object:
     """Runs a file's top level (``module``/``exports`` its own; a path that throws is left out:
     the file is taken to load) and gives what it exports. Its functions keep the file's names."""
-    _HOME.append(posixpath.dirname(path))
+    home = posixpath.dirname(path)
+    _HOME.append(home)
     try:
-        program = _Parser(_tokens(text, {})).program()
+        program = _program(text)
         env = _Env({"module": _MODULE, "exports": _EXPORTS, _EXPORTED: {}}, {}, False, False)
         ends = [end for end in _block(program, [env]) if end.kind != "throw"]
     finally:
@@ -2241,15 +2241,17 @@ def _load(path: str, text: str) -> object:
     names = ends[0].env.names
     exports = names[_EXPORTED]
     scope = {k: v for k, v in names.items() if k not in ("module", "exports", _EXPORTED)}
-    functions = [exports] if isinstance(exports, _Fn) else []
-    if isinstance(exports, dict):
-        functions += [v for v in exports.values() if isinstance(v, _Fn)]
-    functions += [v for v in scope.values() if isinstance(v, _Fn)]
-    home = posixpath.dirname(path)
-    for fn in functions:
-        if fn.scope is None:
+    members = exports.values() if isinstance(exports, dict) else ()
+    for fn in (exports, *members, *scope.values()):
+        if isinstance(fn, _Fn) and fn.scope is None:
             fn.scope, fn.home = scope, home
     return exports
+
+
+@lru_cache(maxsize=64)
+def _program(text: str) -> list[_Node]:
+    """A required file parsed once (``run`` follows a script once per association)."""
+    return _Parser(_tokens(text, {})).program()
 
 
 def _export(env: _Env, keys: list[str], value: object) -> _Env:
@@ -2265,12 +2267,8 @@ def _export(env: _Env, keys: list[str], value: object) -> _Env:
 def _own_method(callee: _Node, env: _Env) -> bool:
     """``obj.f(...)`` where ``obj`` is an object of the script's own holding a function (``lib.check``
     from a required file)."""
-    if callee.kind != "member":
-        return False
-    root = callee
-    while root.kind == "member":
-        root = root.children[0]
-    if root.kind != "name" or str(root.value) not in env.names:
+    path = _callee_path(callee) if callee.kind == "member" else None
+    if not path or not isinstance(env.names.get(path[0]), dict):
         return False
     try:
         out, thrown = _eval(callee, env)

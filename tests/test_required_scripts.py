@@ -308,6 +308,7 @@ def test_wg010_follows_a_helper_that_only_reports(tmp_path):
     )
     rules._repo_file.cache_clear()
     rules._js_run.cache_clear()
+    rules._required_files.cache_clear()
     found = [
         f for f in check(Workflow.parse(wf.read_text(encoding="utf-8"), str(wf))) if f.rule_id == "WG010"
     ]
