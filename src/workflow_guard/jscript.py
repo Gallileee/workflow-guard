@@ -47,9 +47,11 @@ from __future__ import annotations
 
 import json
 import math
+import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from .conditions import STRANGER, UNKNOWN
 
@@ -82,9 +84,19 @@ class Result:
     from ``return``)."""
 
 
-def run(script: str, values: Mapping[int, object], association: str, encoding: str = "json") -> Result | None:
+def run(
+    script: str,
+    values: Mapping[int, object],
+    association: str,
+    encoding: str = "json",
+    read: Callable[[str], str | None] | None = None,
+) -> Result | None:
     """Follows ``script`` with ``values[n]`` for the n-th ``${{ }}`` (see ``paste``); None if
-    it uses something the evaluator doesn't follow."""
+    it uses something the evaluator doesn't follow. ``read(path)`` gives the text of a file of
+    the repository (a path relative to its root, with ``/``) or None, for ``require``."""
+    _READ[0] = read
+    _MODULES.clear()
+    _HOME[:] = [""]
     try:
         program = _Parser(_tokens(script, values)).program()
         env = _Env({"context": _context(association)}, {}, False, False)
@@ -93,6 +105,9 @@ def run(script: str, values: Mapping[int, object], association: str, encoding: s
             raise Unsupported("break outside a loop")
     except (Unsupported, RecursionError):
         return None
+    finally:
+        _READ[0] = None
+        _MODULES.clear()
     awaited: list[_End] = []
     for end in ends:  # github-script awaits what the script returns
         if end.kind == "return" and isinstance(end.value, _Promise):
@@ -836,6 +851,8 @@ class _Fn:
 
     def __init__(self, params: list, body: object, block: bool, is_async: bool = False) -> None:
         self.params, self.body, self.block, self.is_async = params, body, block, is_async
+        self.scope: dict[str, object] | None = None  # a required file's top-level names
+        self.home: str | None = None  # that file's folder (for a require inside the function)
 
     def __repr__(self) -> str:
         return f"<function {id(self)}>"
@@ -1126,6 +1143,12 @@ def _eval(node: _Node, env: _Env) -> Values:
             return [(env, env.names[name])], []
         return [(env, UNKNOWN)], []  # github, core, process, require... or an unknown global
     if kind == "member":
+        if node.value in ("GITHUB_WORKSPACE", "exports"):
+            path = _callee_path(node)
+            if path == ["process", "env", "GITHUB_WORKSPACE"] and "process" not in env.names:
+                return [(env, _WORKSPACE)], []
+            if path == ["module", "exports"] and env.names.get("module") is _MODULE:
+                return [(env, env.names[_EXPORTED])], []
         return _map1(node.children[0], env, lambda v: _member(v, node.value))
     if kind == "optmember":
         return _map1(
@@ -1337,6 +1360,15 @@ def _assign(node: _Node, env: _Env) -> Values:
         out = [(e, UNKNOWN) for e, _ in out]
     if target.kind == "name":
         return [(e.with_name(str(target.value), v), v) for e, v in out], thrown
+    path = _callee_path(target)
+    if (
+        path
+        and len(path) >= 2
+        and (
+            (env.names.get(path[0]) is _MODULE and path[1] == "exports") or env.names.get(path[0]) is _EXPORTS
+        )
+    ):
+        return [(_export(e, path[2:] if path[0] == "module" else path[1:], v), v) for e, v in out], thrown
     if target.kind in ("member", "index"):
         # obj.x = v: the object isn't followed after that.
         root = target
@@ -1407,12 +1439,16 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
     if _DEPTH[0] >= _MAX_DEPTH:
         raise Unsupported("calls too deep")
     _DEPTH[0] += 1
+    _HOME.append(fn.home if fn.home is not None else _HOME[-1])
     try:
+        base = env
+        if fn.scope is not None:  # a required file's function sees the file's names first
+            base = _Env({**env.names, **fn.scope}, env.outputs, env.failed, env.asked, env.reason)
         try:
-            inner = _bind(fn.params, list(args), env)
+            inner = _bind(fn.params, list(args), base)
         except _Throw:
             return [], [env]  # a parameter pattern on undefined or null
-        local = _locals(fn.body, fn.params)
+        local = _locals(fn.body, fn.params) | set(fn.scope or ())
         values: list[tuple[_Env, object]] = []
         thrown: list[_Env] = []
         if fn.block:
@@ -1432,6 +1468,7 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
         return values, thrown
     finally:
         _DEPTH[0] -= 1
+        _HOME.pop()
 
 
 def _back(after: _Env, before: _Env, local: set[str]) -> _Env:
@@ -1528,8 +1565,10 @@ def _call(node: _Node, env: _Env) -> Values:
                 values.append((e, UNKNOWN))
                 thrown.append(e)
         return _cap(values), thrown
-    if callee.kind not in ("name", "member") or (
-        callee.kind == "name" and isinstance(env.names.get(str(callee.value)), _Fn)
+    if (
+        callee.kind not in ("name", "member")
+        or (callee.kind == "name" and isinstance(env.names.get(str(callee.value)), _Fn))
+        or _own_method(callee, env)
     ):
         fns, thrown = _eval(callee, env)
         values = []
@@ -1627,6 +1666,10 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
             values = [(asked, value) for value in _stranger_permission()]
             return values, [asked.throwing(_not_found())]
         return [(env, UNKNOWN)], [env]
+    if path == ["require"] and args and isinstance(args[0], str):
+        exports = _require(args[0])
+        if exports is not _NOT_FOLLOWED:
+            return [(env, exports)], []
     # Any other call (github.rest..., require, exec): an unknown answer, and it may throw.
     return [(env, UNKNOWN)], [env]
 
@@ -1664,7 +1707,11 @@ def _settle_raw(node: _Node, env: _Env) -> Settled:
         if path == ["Promise", "all"] and len(arg_nodes) == 1 and arg_nodes[0].kind == "array":
             return _all(list(arg_nodes[0].children), env)
         held = env.names.get(path[0]) if path else None
-        if callee.kind == "function" or (callee.kind == "name" and isinstance(held, _Fn)):
+        if (
+            callee.kind == "function"
+            or (callee.kind == "name" and isinstance(held, _Fn))
+            or _own_method(callee, env)
+        ):
             return _settle_invoke(callee, arg_nodes, env)
         if (
             path
@@ -1702,8 +1749,9 @@ def _kept(node: _Node, env: _Env) -> bool:
     held = env.names.get(path[0])
     if len(path) == 1:
         return isinstance(held, _Fn) and held.is_async
-    if held is not None:
-        return False  # a name of the script's own, not the github or Promise global
+    if held is not None and held is not UNKNOWN:
+        return False  # a name of the script's own, not the github or Promise global (an
+        # unknown value: the global passed on, as in `async ({ github }) => ...`)
     return path[0] == "github" or (len(path) == 2 and path == ["Promise", path[1]] and path[1] in _KEEP)
 
 
@@ -2095,3 +2143,135 @@ def _object_rest(value: object, taken: set[object]) -> object:
     if isinstance(value, dict) and not isinstance(value, _Context):
         return {k: v for k, v in value.items() if k not in taken}
     return UNKNOWN
+
+
+# --- files of the repository (require) -------------------------------------------------------------
+
+
+class _Marker:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __repr__(self) -> str:
+        return self.name
+
+
+_MODULE, _EXPORTS = _Marker("module"), _Marker("exports")  # a required file's own globals
+_EXPORTED = "\x00exports"  # the name that holds what the file exports so far
+_NOT_FOLLOWED = _Marker("not followed")
+_WORKSPACE = "\x02workspace"  # process.env.GITHUB_WORKSPACE: the repository's root
+_READ: list[Callable[[str], str | None] | None] = [None]
+_MODULES: dict[str, object] = {}  # path -> exports, or _LOADING while its top level runs
+_LOADING = _Marker("loading")
+_HOME: list[str] = [""]  # the folder relative requires start from (the root in the workflow)
+_EXTENSIONS = ("", ".js")
+
+
+def resolve(spec: str, home: str) -> str | None:
+    """The repository path (relative to its root, with ``/``) that ``require(spec)`` names from a
+    file in ``home`` (``""``: the workflow's script, which github-script runs in the
+    workspace), or None for a package or a path out of the repository."""
+    if spec.startswith(_WORKSPACE + "/"):
+        path = spec[len(_WORKSPACE) + 1 :]
+    elif spec.startswith(("./", "../")):
+        path = posixpath.join(home, spec)
+    else:
+        return None
+    path = posixpath.normpath(path)
+    if path == "." or path == ".." or path.startswith(("../", "/")):
+        return None
+    return path
+
+
+_REQUIRE = re.compile(
+    r"""\brequire\s*\(\s*(?:'([^'\n]*)'|"([^"\n]*)"|`\$\{\s*process\.env\.GITHUB_WORKSPACE\s*\}(/[^`\n$]*)`)\s*\)"""
+)
+
+
+def required(text: str, home: str = "") -> list[str]:
+    """The repository paths a script in ``home`` may require (``require('./x')`` may be
+    ``x`` or ``x.js``), for reading the files ahead of ``run``."""
+    paths: list[str] = []
+    for single, double, workspace in _REQUIRE.findall(text):
+        spec = _WORKSPACE + workspace if workspace else single or double
+        if (path := resolve(spec, home)) is not None:
+            paths += [path + ext for ext in _EXTENSIONS]
+    return list(dict.fromkeys(paths))
+
+
+def _require(spec: str) -> object:
+    """What ``require(spec)`` gives for a file of the repository; _NOT_FOLLOWED for a package,
+    a file that isn't there or no reader."""
+    read = _READ[0]
+    path = resolve(spec, _HOME[-1])
+    if read is None or path is None:
+        return _NOT_FOLLOWED
+    for name in (path + ext for ext in _EXTENSIONS):
+        if name in _MODULES:
+            if _MODULES[name] is _LOADING:
+                raise Unsupported("a require cycle")
+            return _MODULES[name]
+        text = read(name)
+        if text is not None:
+            _MODULES[name] = _LOADING  # a cycle: Unsupported now, not a RecursionError later
+            _MODULES[name] = _load(name, text)
+            return _MODULES[name]
+    return _NOT_FOLLOWED
+
+
+def _load(path: str, text: str) -> object:
+    """Runs a file's top level (``module``/``exports`` its own; a path that throws is left out:
+    the file is taken to load) and gives what it exports. Its functions keep the file's names."""
+    home = posixpath.dirname(path)
+    _HOME.append(home)
+    try:
+        program = _program(text)
+        env = _Env({"module": _MODULE, "exports": _EXPORTS, _EXPORTED: {}}, {}, False, False)
+        ends = [end for end in _block(program, [env]) if end.kind != "throw"]
+    finally:
+        _HOME.pop()
+    if not ends or any(
+        end.kind not in ("normal", "return") or end.env.failed or end.env.outputs or end.env.asked
+        for end in ends
+    ):
+        raise Unsupported("a required file that doesn't just load")
+    exported = {repr(end.env.names[_EXPORTED]) for end in ends}
+    if len(exported) > 1:
+        raise Unsupported("a required file that exports different things")
+    names = ends[0].env.names
+    exports = names[_EXPORTED]
+    scope = {k: v for k, v in names.items() if k not in ("module", "exports", _EXPORTED)}
+    members = exports.values() if isinstance(exports, dict) else ()
+    for fn in (exports, *members, *scope.values()):
+        if isinstance(fn, _Fn) and fn.scope is None:
+            fn.scope, fn.home = scope, home
+    return exports
+
+
+@lru_cache(maxsize=64)
+def _program(text: str) -> list[_Node]:
+    """A required file parsed once (``run`` follows a script once per association)."""
+    return _Parser(_tokens(text, {})).program()
+
+
+def _export(env: _Env, keys: list[str], value: object) -> _Env:
+    """``module.exports = v`` (no keys) or ``exports.x = v`` / ``module.exports.x = v``."""
+    if not keys:
+        return env.with_name(_EXPORTED, value)
+    current = env.names[_EXPORTED]
+    if len(keys) > 1 or not isinstance(current, dict):
+        raise Unsupported("an export not followed")
+    return env.with_name(_EXPORTED, {**current, keys[0]: value})
+
+
+def _own_method(callee: _Node, env: _Env) -> bool:
+    """``obj.f(...)`` where ``obj`` is an object of the script's own holding a function (``lib.check``
+    from a required file)."""
+    path = _callee_path(callee) if callee.kind == "member" else None
+    if not path or not isinstance(env.names.get(path[0]), dict):
+        return False
+    try:
+        out, thrown = _eval(callee, env)
+    except (Unsupported, _Throw):
+        return False
+    return not thrown and bool(out) and all(isinstance(v, _Fn) for _, v in out)

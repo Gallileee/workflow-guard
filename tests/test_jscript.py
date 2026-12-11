@@ -801,7 +801,7 @@ def test_kept_promises_that_let_a_stranger_through(script):
         ),
         # A name of the script's own isn't the github global (its answer is unknown, not a promise).
         (
-            "const github = { x: () => 5 }\nconst v = github.x()\n"
+            "const github = { x: () => ({ data: 1 }) }\nconst v = github.x()\n"
             "if (v.data === undefined) core.setFailed('x')",
             False,
         ),

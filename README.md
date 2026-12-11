@@ -430,9 +430,16 @@ be read or parsed, or bad arguments.
   (`const p = github.rest...(...)`, or a `.then` chain, a `Promise` call or an `async`
   function's call) settles where it's made and throws, or is handled, where it's used:
   `await p`, `p.catch(...)`, `Promise.all([p, q])`, `Promise.allSettled([p])` and `return p`
-  (github-script awaits what the script returns). Other loops, `switch`, classes, recursion and a default
+  (github-script awaits what the script returns). A file of the repository the script
+  `require`s (`require('./.github/scripts/check.js')`, `.js` added when the path has none, or
+  `` require(`${process.env.GITHUB_WORKSPACE}/...`) ``) is read from the repository being
+  checked and followed: its top level runs with its own `module`/`exports`, and what it exports
+  (`module.exports = async ({ github, context, core }) => {...}`, `exports.check = ...`,
+  `module.exports = { check }`) is what `require` gives; its functions see the file's own names
+  and `require` from its folder. Only files inside the repository are read (at most 256 kB
+  each). Other loops, `switch`, classes, recursion and a default
   that may throw or change something make the script unknown: then the text decides, as
-  before.
+  before (the step's own text: a `throw` somewhere in a required file doesn't count).
 - A step that never runs for a stranger (its `if:` checks who commented, or a permission step's
   answer) writes no outputs, so a job output carrying one of its outputs is empty for them.
 - WG010 reads what a bash script **writes to `$GITHUB_OUTPUT`** (`shell.script_outputs`):
@@ -618,8 +625,12 @@ CHANGELOG.md.
   code; they aren't known.
 - WG010 knows the answers of one action's outputs (see How it works); for any other step an
   `if:` on the answer has to be false for an empty answer, `false`, `none` and `read`, so
-  `!= 'false'` is reported even where the output is never empty. A check in a script of the
-  repository (`require('./.github/scripts/check.js')`) isn't recognised, and a bash check of the
+  `!= 'false'` is reported even where the output is never empty. A script of the repository a
+  github-script `require`s is read as it is in the checked folder (the default branch, when the
+  checkout before the step has no `ref:`); a path built at run time (`path.join(...)`) or a
+  package isn't followed, a file's top level is taken to load without throwing, and a function of
+  the file also sees the workflow script's names (where Node would throw a `ReferenceError`).
+  A bash check of the
   association only in the forms `shell.py` follows (no `eval` or heredocs). A script that asks the
   permission API and that the evaluator can't follow (a heredoc, `eval`, `$(...)` that doesn't start with a function, a check of another
   user's permission, `env:` from the job or workflow) still counts when it has an `exit 1`

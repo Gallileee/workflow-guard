@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -67,10 +68,22 @@ def items(node: Node | None) -> Iterator[tuple[str, Node]]:
                 yield k.value, v
 
 
+def repo_root(path: Path) -> Path | None:
+    """The repository a file belongs to: the folder holding its ``.github``
+    (``<root>/.github/workflows/ci.yml``, ``<root>/.github/actions/x/action.yml``)."""
+    for folder in path.resolve().parents:
+        if folder.name == ".github":
+            return folder.parent
+    return None
+
+
 @dataclass(frozen=True)
 class Step:
     job_id: str
     node: MappingNode
+    repo: str | None = field(default=None, compare=False)
+    """The root of the repository the file belongs to (see ``repo_root``), for the files a
+    github-script ``require``s."""
 
     @property
     def uses(self) -> str | None:
@@ -122,6 +135,11 @@ class Workflow:
             raise WorkflowError("not a workflow or action (no 'jobs' or 'runs')")
         return cls(path, root, text.splitlines(), kind)
 
+    @cached_property
+    def _repo(self) -> str | None:
+        root = repo_root(Path(self.path))
+        return str(root) if root is not None else None
+
     @property
     def is_action(self) -> bool:
         return self.kind == ACTION
@@ -157,18 +175,19 @@ class Workflow:
 
     def steps(self) -> Iterator[Step]:
         """Steps of every job, or of a composite action (``runs.steps``)."""
+        repo = self._repo
         if self.is_action:
-            yield from self._step_list(ACTION_JOB, get(get(self.root, "runs"), "steps"))
+            yield from self._step_list(ACTION_JOB, get(get(self.root, "runs"), "steps"), repo)
             return
         for job_id, job in self.jobs():
-            yield from self._step_list(job_id, get(job, "steps"))
+            yield from self._step_list(job_id, get(job, "steps"), repo)
 
     @staticmethod
-    def _step_list(job_id: str, seq: Node | None) -> Iterator[Step]:
+    def _step_list(job_id: str, seq: Node | None, repo: str | None) -> Iterator[Step]:
         if isinstance(seq, SequenceNode):
             for step in seq.value:
                 if isinstance(step, MappingNode):
-                    yield Step(job_id, step)
+                    yield Step(job_id, step, repo)
 
     def uses_nodes(self) -> Iterator[Node]:
         """Every ``uses:`` value: reusable workflow calls (``jobs.<id>.uses``) and steps, plus

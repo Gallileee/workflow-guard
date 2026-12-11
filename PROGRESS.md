@@ -1,5 +1,47 @@
 # Progress log
 
+## 2026-12-11 (scheduled run): helper scripts of the repository in jscript
+
+Why: next step 2 (the `require()` half). github-script's own docs suggest
+`const check = require('./.github/scripts/check.js'); await check({ github, context, core })`,
+and the corpus has it in real use (two comment workflows of a public repository keep their
+permission check in `.github/scripts/*/check-user-permission.js`). The evaluator took the
+`require` for an unknown call, so those checks were never seen and every job behind them was
+reported.
+
+Acceptance criteria (docs/plans/2026-12-11-required-scripts.md):
+- A file exporting a check that fails on a no counts as a check; one that lets `read`
+  through is reported; `module.exports = fn`, `{ check }`, `exports.check`, `module.exports.x`
+  and `require('./x.js')(...)` all work.
+- The file's helpers are visible inside its functions; its names never leak into the script.
+- Relative paths from the root in the workflow and from the file's folder inside a file;
+  `.js` tried; `${process.env.GITHUB_WORKSPACE}/...` too.
+- A missing file, a path out of the repository, a package: unknown, as before.
+
+Done:
+- `jscript.py`: `run(..., read)`, `resolve`, `required`, `_require`, `_load` (top level with
+  its own `module`/`exports`, throwing paths left out), `_export`, `_Fn.scope`/`home`,
+  `_own_method` (`lib.check()`), `_kept` takes an unknown `github` as the global passed on.
+- `rules.py`: `_repo_file` (inside the root after resolving links, 256 kB), `_required_text`
+  (transitive, 32 files) for the permission-API and commenter gates; `_js_run` keyed by repo.
+  `workflow.py`: `repo_root` moved here, `Step.repo` (not compared).
+- Found in review: the text guess used the required files' text too, so a `throw` in an unused
+  helper made a step that never asks count as a check. The guess now uses the step's own text.
+- Tests: `tests/test_required_scripts.py` (34); 1454 in total.
+- README (How it works, limits), CHANGELOG v0.42.0, version 0.42.0, v0.41.0 heading dated.
+
+What the corpora showed: same output as main (0 diff lines); the corpora hold workflow files
+only, not the scripts they require. With the two real helper files fetched (read-only) next to
+their workflows: 3 WG010 findings on main, 0 on the branch, and that's right (the jobs with
+secrets wait for `should_run == 'true'`, which a stranger never gets).
+
+Verified locally:
+- `pytest -q -W error`: 1454 passed. `ruff check`, `ruff format --check`: clean.
+  `release_check.py`: 0 errors.
+- Mutation checks: 17 mutants, 16 killed. Seven survived the first round and got tests; the
+  last (the cycle marker) is equivalent: without it the recursion ends in a RecursionError,
+  which `run` also turns into "not followed".
+
 ## 2026-12-06 (scheduled run): promises kept in a name in jscript
 
 Why: next step 2 (first half). The evaluator took every call as awaited where it stood, so
@@ -1636,11 +1678,10 @@ Environment note: the scoop-installed Python 3.12 can't create a venv on this ma
 
 ## Next steps (in order)
 
-1. Tag `v0.41.0` on the merge commit and publish its release from CHANGELOG.md (needs the
-   owner's OK).
-2. `jscript.py`: `require()`d helper scripts of the checked repository
-   (`require('./.github/scripts/check.js')`); then promises kept by an assignment
-   (`let p; p = call()`).
+1. Tag `v0.42.0` on the merge commit and publish its release from CHANGELOG.md (needs the
+   owner's OK; v0.41.0 was released on 2026-12-06).
+2. `jscript.py`: promises kept by an assignment (`let p; p = call()`), and `require` of a path
+   built with `path.join(process.env.GITHUB_WORKSPACE, ...)`.
 3. WG005: a label gate with a step that removes the label (`labeled` + `actions-ecosystem/
    action-remove-labels` before the checkout) as a recognised pattern, with a note on the
    remaining race.

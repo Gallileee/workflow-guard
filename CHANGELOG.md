@@ -4,7 +4,41 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.41.0 — WG010: promises kept in a name in github-script checks
+## v0.42.0 — WG010: github-script checks in a file of the repository
+
+### A check that `require`s a script of the repository is followed
+
+github-script's documentation suggests keeping longer scripts in the repository:
+
+```js
+const check = require('./.github/scripts/check-user-permission.js')
+await check({ github, context, core })
+```
+
+The JavaScript evaluator took that `require` for an unknown call, so the permission check in
+the file was never seen: the step didn't count as a check, and every job behind it was
+reported. Now:
+
+- `require('./...')` (with `.js` added when the path has none) and
+  `` require(`${process.env.GITHUB_WORKSPACE}/...`) `` read the file from the repository being
+  checked; its top level runs with its own `module` and `exports`;
+- `module.exports = fn`, `module.exports = { check }`, `exports.check = fn` and
+  `module.exports.check = fn` are what `require` gives; `lib.check(...)` and
+  `require('./x.js')(...)` call the function;
+- a function of the file sees the file's own names (a helper, a list of allowed roles) and
+  `require`s from the file's folder; the file's names never reach the workflow's script;
+- `github` passed as a parameter (`async ({ github }) => ...`) is still the API, so a promise
+  kept in a name inside the file is followed as in the workflow's script.
+
+Only files inside the repository are read (no `..` out of it, no link out of it, at most
+256 kB). A missing file, a package or a path built at run time stays an unknown call. When a
+script isn't followed, the guess from its text uses only the step's own text.
+
+On the two comment workflows of a public repository that keep their permission check in
+`.github/scripts/*/check-user-permission.js`, the three WG010 findings (jobs gated on the
+check's `should_run == 'true'` output) are gone.
+
+## v0.41.0 — WG010: promises kept in a name in github-script checks (2026-12-06)
 
 ### A call started first and awaited later is followed
 
