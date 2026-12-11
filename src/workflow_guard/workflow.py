@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -134,6 +135,11 @@ class Workflow:
             raise WorkflowError("not a workflow or action (no 'jobs' or 'runs')")
         return cls(path, root, text.splitlines(), kind)
 
+    @cached_property
+    def _repo(self) -> str | None:
+        root = repo_root(Path(self.path))
+        return str(root) if root is not None else None
+
     @property
     def is_action(self) -> bool:
         return self.kind == ACTION
@@ -169,8 +175,7 @@ class Workflow:
 
     def steps(self) -> Iterator[Step]:
         """Steps of every job, or of a composite action (``runs.steps``)."""
-        root = repo_root(Path(self.path))
-        repo = str(root) if root is not None else None
+        repo = self._repo
         if self.is_action:
             yield from self._step_list(ACTION_JOB, get(get(self.root, "runs"), "steps"), repo)
             return

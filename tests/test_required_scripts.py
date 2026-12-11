@@ -364,3 +364,25 @@ def test_module_exports_is_read_in_the_file():
     }
     script = "const lib = require('./.github/scripts/check.js')\nif (lib.b !== 2) core.setFailed('x')\n"
     assert js(script, files).fails is False
+
+
+def test_a_throw_elsewhere_in_a_required_file_is_no_check(tmp_path):
+    # The script runs nothing that asks; the file has the API and a throw in an unused helper.
+    utils = (
+        "exports.level = async (github, context) => (await github.rest.repos"
+        ".getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })).data.permission\n"
+        "exports.parse = (s) => { if (!s) throw new Error('empty'); return s }\n"
+        "exports.run = async () => {}\n"
+    )
+    assert len(wg010_in(tmp_path, "check.js", utils.replace("exports.run =", "module.exports.x ="))) == 1
+
+
+def test_an_unknown_github_of_the_script_keeps_its_promise():
+    script = (
+        "const github = getOctokit(process.env.TOKEN)\n"
+        "const p = github.rest.repos.getCollaboratorPermissionLevel({\n"
+        "  ...context.repo, username: context.actor })\n"
+        "const r = await p.catch(() => null)\n"
+        "if (r && r.data.permission !== 'admin') core.setFailed('no')\n"
+    )
+    assert decided(script, {}) == (False, True)

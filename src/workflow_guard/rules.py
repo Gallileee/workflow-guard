@@ -859,8 +859,8 @@ def _asks(step: Step) -> bool | None:
         switch = _PERMISSION_ACTIONS[action]
         return switch is None or _truthy(step.with_value(switch[0])) == switch[1]
     run = scalar(get(step.node, "run")) or ""
-    text = run + (step.with_value("script") or "") + _required_text(step)
-    if not _PERMISSION_API.search(text):
+    text = run + (step.with_value("script") or "")
+    if not _PERMISSION_API.search(text + _required_text(step)):
         return None
     shell = (scalar(get(step.node, "shell")) or "bash").split()[0].lower()
     if run and shell in ("bash", "sh"):
@@ -871,7 +871,8 @@ def _asks(step: Step) -> bool | None:
     js = _js_results(step)
     if js is not None and all(result.asked for result in js):
         return all(result.fails for result in js)
-    # A script the evaluators don't follow: guess from the text.
+    # A script the evaluators don't follow: guess from its own text (a throw somewhere in a
+    # required file says nothing about whether this step stops a stranger).
     return bool(_STOPS.search(text))
 
 
