@@ -1719,8 +1719,8 @@ Environment note: the scoop-installed Python 3.12 can't create a venv on this ma
 
 ## Next steps (in order)
 
-1. Tag `v0.42.0` and `v0.43.0` on their merge commits and publish their releases from
-   CHANGELOG.md (needs the owner's OK; v0.41.0 was released on 2026-12-06).
+1. Tag `v0.43.0` on its merge commit and publish its release from CHANGELOG.md (needs the
+   owner's OK; v0.42.0 was released on 2026-12-11).
 2. `jscript.py`: a promise kept in an object's property (`state.p = github...()`; needs
    `_assign` to update a known object instead of making it unknown), and `require` of a path
    built with `path.join(process.env.GITHUB_WORKSPACE, ...)`.
