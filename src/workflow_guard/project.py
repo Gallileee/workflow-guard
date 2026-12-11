@@ -13,16 +13,9 @@ from pathlib import Path
 
 from yaml.nodes import Node
 
-from .workflow import ACTION_FILES, Workflow
+from .workflow import ACTION_FILES, Workflow, repo_root
 
-
-def repo_root(path: Path) -> Path | None:
-    """The repository a file belongs to: the folder holding its ``.github``
-    (``<root>/.github/workflows/ci.yml``, ``<root>/.github/actions/x/action.yml``)."""
-    for folder in path.resolve().parents:
-        if folder.name == ".github":
-            return folder.parent
-    return None
+__all__ = ["Project", "call_site", "file_key", "repo_root"]
 
 
 def file_key(path: str | Path) -> str:

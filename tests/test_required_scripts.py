@@ -1,0 +1,277 @@
+"""github-script checks in a file of the repository: ``require('./.github/scripts/check.js')``."""
+
+import pytest
+
+from workflow_guard.conditions import UNTRUSTED_ASSOCIATIONS
+from workflow_guard.jscript import run
+from workflow_guard.rules import check
+from workflow_guard.workflow import Workflow
+
+ASK = (
+    "  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({\n"
+    "    ...context.repo,\n"
+    "    username: context.actor,\n"
+    "  })\n"
+)
+FAILS = (
+    "module.exports = async ({ github, context, core }) => {\n"
+    + ASK
+    + ("  if (!['admin', 'write'].includes(data.permission)) core.setFailed('no')\n}\n")
+)
+LETS_READ = (
+    "module.exports = async ({ github, context, core }) => {\n"
+    + ASK
+    + ("  if (data.permission === 'none') core.setFailed('no')\n}\n")
+)
+CALL = "const check = require('./.github/scripts/check.js')\nawait check({ github, context, core })\n"
+
+
+def js(script: str, files: dict[str, str]):
+    """The result for every association that can't write (they must agree)."""
+    results = {repr(run(script, {}, a, "json", files.get)) for a in UNTRUSTED_ASSOCIATIONS}
+    assert len(results) == 1
+    return run(script, {}, "NONE", "json", files.get)
+
+
+def decided(script: str, files: dict[str, str]) -> tuple[bool, bool]:
+    r = js(script, files)
+    assert r is not None
+    return r.fails, r.asked
+
+
+# --- jscript: what require() gives ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("script", "path", "text"),
+    [
+        (CALL, ".github/scripts/check.js", FAILS),
+        # Without the extension, .js is tried.
+        (
+            "const check = require('./.github/scripts/check')\nawait check({ github, context, core })",
+            ".github/scripts/check.js",
+            FAILS,
+        ),
+        # Called where it's required.
+        (
+            "await require('./.github/scripts/check.js')({ github, context, core })",
+            ".github/scripts/check.js",
+            FAILS,
+        ),
+        ("return require('./ci/check.cjs')({ github, context, core })", "ci/check.cjs", FAILS),
+        # The workspace written out.
+        (
+            "const check = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/check.js`)\n"
+            "await check({ github, context, core })",
+            ".github/scripts/check.js",
+            FAILS,
+        ),
+        # An object of functions.
+        (
+            "const { check } = require('./.github/scripts/check.js')\nawait check({ github, context, core })",
+            ".github/scripts/check.js",
+            "async function check({ github, context, core }) {\n"
+            + ASK
+            + "  if (data.permission !== 'admin') throw new Error('no')\n}\nmodule.exports = { check }\n",
+        ),
+        (
+            "const lib = require('./.github/scripts/check.js')\nawait lib.check({ github, context, core })",
+            ".github/scripts/check.js",
+            "exports.check = async ({ github, context, core }) => {\n"
+            + ASK
+            + "  if (data.permission !== 'admin') core.setFailed('no')\n}\n",
+        ),
+        (
+            "const { check } = require('./.github/scripts/check.js')\nawait check({ github, context, core })",
+            ".github/scripts/check.js",
+            "module.exports.check = async function ({ github, context, core }) {\n"
+            + ASK
+            + "  if (data.permission !== 'admin') core.setFailed('no')\n}\n",
+        ),
+        # A helper of the file, and a package it uses.
+        (
+            CALL,
+            ".github/scripts/check.js",
+            "const path = require('path')\nconst ALLOWED = ['admin', 'write']\n"
+            "function allowed(p) { return ALLOWED.includes(p) }\n"
+            "module.exports = async ({ github, context, core }) => {\n"
+            + ASK
+            + "  if (!allowed(data.permission)) core.setFailed('no')\n}\n",
+        ),
+        # The answer handled through a promise kept in a name inside the file.
+        (
+            CALL,
+            ".github/scripts/check.js",
+            "module.exports = async ({ github, context, core }) => {\n"
+            "  const p = github.rest.repos.getCollaboratorPermissionLevel({\n"
+            "    ...context.repo, username: context.actor })\n"
+            "  const r = await p.catch(() => null)\n"
+            "  if (!r || r.data.permission !== 'admin') core.setFailed('no')\n}\n",
+        ),
+    ],
+)
+def test_a_required_check_that_fails_on_a_no(script, path, text):
+    assert decided(script, {path: text}) == (True, True)
+
+
+def test_a_required_check_that_lets_read_through():
+    assert decided(CALL, {".github/scripts/check.js": LETS_READ}) == (False, True)
+
+
+def test_a_file_requires_from_its_own_folder():
+    files = {
+        ".github/scripts/check.js": "const { level } = require('./lib/level')\n"
+        "module.exports = async ({ github, context, core }) => {\n"
+        "  if (!['admin', 'write'].includes(await level(github, context))) core.setFailed('no')\n}\n",
+        ".github/scripts/lib/level.js": "exports.level = async (github, context) => {\n"
+        + ASK
+        + "  return data.permission\n}\n",
+    }
+    assert decided(CALL, files) == (True, True)
+
+
+def test_a_require_inside_the_exported_function_uses_the_files_folder():
+    files = {
+        ".github/scripts/check.js": "module.exports = async ({ github, context, core }) => {\n"
+        "  const ok = await require('./ok.js')(github, context)\n"
+        "  if (!ok) core.setFailed('no')\n}\n",
+        ".github/scripts/ok.js": "module.exports = async (github, context) => {\n"
+        + ASK
+        + "  return data.permission === 'admin'\n}\n",
+    }
+    assert decided(CALL, files) == (True, True)
+
+
+def test_the_files_names_dont_leak_into_the_script():
+    # `allowed` is the file's; in the workflow's script it's an unknown global, so the call may
+    # throw and the check goes both ways: not a decided "fails".
+    files = {
+        ".github/scripts/check.js": "const allowed = ['admin']\nmodule.exports = async () => {}\n",
+    }
+    script = (
+        "require('./.github/scripts/check.js')\n"
+        "const { data } = await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,"
+        " username: context.actor})\n"
+        "if (!allowed.includes(data.permission)) core.setFailed('no')\n"
+    )
+    r = js(script, files)
+    assert r is not None
+    assert r.fails is False
+
+
+def test_the_scripts_names_dont_shadow_the_files():
+    files = {
+        ".github/scripts/check.js": "const ALLOWED = ['admin']\n"
+        "module.exports = async ({ github, context, core }) => {\n"
+        + ASK
+        + "  if (!ALLOWED.includes(data.permission)) core.setFailed('no')\n}\n",
+    }
+    script = "const ALLOWED = ['admin', 'read', 'none']\n" + CALL
+    assert decided(script, files) == (True, True)
+    # ...and the script's own name is back afterwards.
+    script += "if (ALLOWED.length !== 3) core.setFailed('x')\n"
+    assert decided(script, files) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # Not in the repository: an unknown call, as before.
+        "const check = require('./.github/scripts/missing.js')\nawait check({ github, context, core })",
+        # Out of the repository.
+        "const check = require('../outside.js')\nawait check({ github, context, core })",
+        # A package.
+        "const check = require('check')\nawait check({ github, context, core })",
+    ],
+)
+def test_files_not_followed_are_unknown(script):
+    files = {"../outside.js": FAILS, "outside.js": FAILS, "check": FAILS, "check.js": FAILS}
+    r = js(script, files)
+    assert r is not None
+    assert (r.fails, r.asked) == (False, False)
+
+
+def test_a_require_cycle_is_not_followed():
+    files = {
+        ".github/scripts/check.js": "const b = require('./b.js')\nmodule.exports = async () => {}\n",
+        ".github/scripts/b.js": "const a = require('./check.js')\nmodule.exports = 1\n",
+    }
+    assert js(CALL, files) is None
+
+
+def test_a_file_that_doesnt_parse_is_not_followed():
+    assert js(CALL, {".github/scripts/check.js": "module.exports = class {}"}) is None
+
+
+def test_without_a_reader_require_is_unknown():
+    r = run(CALL, {}, "NONE", "json")
+    assert r is not None
+    assert (r.fails, r.asked) == (False, False)
+
+
+def test_exports_is_read_back():
+    files = {
+        ".github/scripts/check.js": "module.exports = { level: 'admin' }\nmodule.exports.extra = 1\n",
+    }
+    script = (
+        "const lib = require('./.github/scripts/check.js')\n"
+        "if (lib.level !== 'admin' || lib.extra !== 1) core.setFailed('x')\n"
+    )
+    assert js(script, files).fails is False
+    assert js(script.replace("'admin' ||", "'write' ||"), files).fails is True
+
+
+# --- WG010: the files come from the repository ---------------------------------------------------
+
+WORKFLOW = """\
+on:
+  issue_comment:
+    types: [created]
+permissions: {{}}
+jobs:
+  test:
+    runs-on: x
+    steps:
+      - uses: actions/checkout@{sha}
+      - uses: actions/github-script@{sha}
+        with:
+          script: |
+            const check = require('./.github/scripts/{name}')
+            await check({{ github, context, core }})
+      - uses: actions/checkout@{sha}
+        with:
+          ref: refs/pull/${{{{ github.event.issue.number }}}}/head
+          persist-credentials: false
+"""
+
+
+def wg010_in(tmp_path, name: str, text: str | None):
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / ".github" / "scripts").mkdir()
+    if text is not None:
+        (tmp_path / ".github" / "scripts" / "check.js").write_text(text, encoding="utf-8")
+    wf = tmp_path / ".github" / "workflows" / "x.yml"
+    wf.write_text(WORKFLOW.format(sha="a" * 40, name=name), encoding="utf-8")
+    found = check(Workflow.parse(wf.read_text(encoding="utf-8"), str(wf)))
+    return [f for f in found if f.rule_id == "WG010"]
+
+
+def test_wg010_follows_a_check_in_the_repository(tmp_path):
+    assert wg010_in(tmp_path, "check.js", FAILS) == []
+
+
+def test_wg010_reports_a_check_in_the_repository_that_lets_read_through(tmp_path):
+    found = wg010_in(tmp_path, "check.js", LETS_READ)
+    assert len(found) == 1
+    assert "asks for the commenter's permission but doesn't fail on a no" in found[0].message
+
+
+def test_wg010_without_the_file_reports(tmp_path):
+    assert len(wg010_in(tmp_path, "check.js", None)) == 1
+
+
+def test_wg010_never_reads_out_of_the_repository(tmp_path):
+    (tmp_path / "outside.js").write_text(FAILS, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert len(wg010_in(repo, "../../../outside.js", None)) == 1

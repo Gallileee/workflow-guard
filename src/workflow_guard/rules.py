@@ -7,6 +7,7 @@ for the reasoning and links behind each one.
 from __future__ import annotations
 
 import math
+import posixpath
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -858,7 +859,7 @@ def _asks(step: Step) -> bool | None:
         switch = _PERMISSION_ACTIONS[action]
         return switch is None or _truthy(step.with_value(switch[0])) == switch[1]
     run = scalar(get(step.node, "run")) or ""
-    text = run + (step.with_value("script") or "")
+    text = run + (step.with_value("script") or "") + _required_text(step)
     if not _PERMISSION_API.search(text):
         return None
     shell = (scalar(get(step.node, "shell")) or "bash").split()[0].lower()
@@ -885,17 +886,18 @@ def _js_results(step: Step) -> list[jscript.Result] | None:
     if not _is_github_script(step) or not script:
         return None
     encoding = (step.with_value("result-encoding") or "json").strip().lower()
-    return _js_run(script, encoding)
+    return _js_run(script, encoding, step.repo)
 
 
 @lru_cache(maxsize=1024)
-def _js_run(script: str, encoding: str) -> list[jscript.Result] | None:
+def _js_run(script: str, encoding: str, repo: str | None) -> list[jscript.Result] | None:
     expressions = list(find_expressions(script))
     pasted = jscript.paste(script, [(e.start, e.end) for e in expressions])
+    read = None if repo is None else lambda path: _repo_file(repo, path)
     results = []
     for association in UNTRUSTED_ASSOCIATIONS:
         values = {n: stranger_text(script[e.start : e.end], association) for n, e in enumerate(expressions)}
-        result = jscript.run(pasted, values, association, encoding)
+        result = jscript.run(pasted, values, association, encoding, read)
         if result is None:
             return None
         results.append(result)
@@ -907,13 +909,51 @@ _JS_COMMENTER = re.compile(
 )
 
 
+_MAX_FILE = 256 * 1024
+_MAX_FILES = 32
+
+
+@lru_cache(maxsize=256)
+def _repo_file(repo: str, path: str) -> str | None:
+    """The text of a file of the repository (``path`` relative to its root), or None if it isn't
+    there, is out of the repository (also through a link), is too big or isn't UTF-8."""
+    root = Path(repo).resolve()
+    target = (root / path).resolve()
+    try:
+        if not target.is_relative_to(root) or not target.is_file() or target.stat().st_size > _MAX_FILE:
+            return None
+        return target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _required_text(step: Step) -> str:
+    """The text of the repository's files a github-script ``require``s (and the files they
+    require), so the gates that look for the permission API or the commenter see them."""
+    script = step.with_value("script")
+    if not _is_github_script(step) or not script or step.repo is None:
+        return ""
+    texts: list[str] = []
+    todo, seen = jscript.required(script), set()
+    while todo and len(seen) < _MAX_FILES:
+        path = todo.pop(0)
+        if path in seen:
+            continue
+        seen.add(path)
+        if (text := _repo_file(step.repo, path)) is not None:
+            texts.append(text)
+            todo += jscript.required(text, posixpath.dirname(path))
+    return "\n".join(texts)
+
+
 def _js_looks(step: Step) -> bool:
     """A github-script that looks at who commented: through ``context``, ``${{ }}`` or the
-    permission API."""
+    permission API (also in a file of the repository it requires)."""
     script = step.with_value("script") or ""
+    text = script + "\n" + _required_text(step)
     return bool(
-        _JS_COMMENTER.search(script)
-        or _PERMISSION_API.search(script)
+        _JS_COMMENTER.search(text)
+        or _PERMISSION_API.search(text)
         or any(_mentions(_paths(expr), _COMMENTER) for expr in find_expressions(script))
     )
 
