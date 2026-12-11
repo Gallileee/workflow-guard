@@ -1001,3 +1001,166 @@ def test_assigned_promises(script, fails):
 def test_only_a_plain_assignment_keeps_a_promise():
     # `p ||= <call>` isn't followed (as before): the step is left to the text guess.
     assert run("let p = null\np ||= Promise.reject(1)\nawait p", {}, "NONE") is None
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The answer written into an object of the script, then acted on.
+        "const result = {}\n" + API + "result.allowed = ['admin', 'write'].includes(data.permission)\n"
+        "if (!result.allowed) core.setFailed('no')",
+        "const state = { allowed: false }\ntry {\n" + API
+        + "  state['allowed'] = data.permission === 'admin'\n"
+        "} catch (e) {\n  core.warning(e.message)\n}\nif (!state.allowed) core.setFailed('no')",
+        "const s = { perm: { level: 'admin' } }\ntry {\n" + API + "  s.perm.level = data.permission\n"
+        "} catch {\n  s.perm.level = 'none'\n}\nif (s.perm.level !== 'admin') core.setFailed('no')",
+        # A function of the script writes it.
+        "const state = { ok: false }\nasync function check() {\n" + API
+        + "  state.ok = data.permission === 'admin'\n}\ntry { await check() } catch {}\n"
+        "if (!state.ok) core.setFailed('no')",
+        # The call's promise kept in a property, handled later.
+        f"const state = {{}}\nstate.p = {PERMISSION}\nconst r = await state.p.catch(() => null)\n"
+        "if (!r || r.data.permission !== 'admin') core.setFailed('no')",
+        f"const jobs = {{ perm: null }}\njobs.perm = {PERMISSION}\n"
+        "const [r] = await Promise.allSettled([jobs.perm])\n"
+        "if (r.status !== 'fulfilled' || r.value.data.permission !== 'admin') core.setFailed('no')",
+    ],
+)  # fmt: skip
+def test_object_writes_in_checks_that_fail_on_a_no(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # Only the 404 path gets through: the promise kept in the property has to survive.
+        f"const state = {{}}\nstate.p = {PERMISSION}\nconst r = await state.p.catch(() => null)\n"
+        "if (r) core.setFailed('answered')",
+        f"const state = {{}}\nstate.p = {PERMISSION}\n"
+        "try { await state.p; core.setFailed('answered') } catch (e) { if (e.status !== 404) throw e }",
+        # The 404 is caught and written down as allowed.
+        "const result = { allowed: false }\ntry {\n" + API
+        + "  result.allowed = data.permission === 'admin'\n"
+        "} catch (e) {\n  result.allowed = e.status === 404\n}\nif (!result.allowed) core.setFailed('no')",
+    ],
+)  # fmt: skip
+def test_object_writes_that_let_a_stranger_through(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (False, True)
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # A write changes that property; the others stay known.
+        ("const o = { a: 1, b: 2 }\no.a = 3\nif (o.a === 3 && o.b === 2) core.setFailed('x')", True),
+        ("const o = { a: 1, b: 2 }\no.a = 3\nif (o.a === 1) core.setFailed('x')", False),
+        ("const o = {}\no.x = 1\nif (o.x === 1) core.setFailed('x')", True),
+        ("const o = { a: 1 }\no['b'] = 2\nif (o.a === 1 && o.b === 2) core.setFailed('x')", True),
+        ("const o = {}\nconst k = 'a'\no[k] = 1\nif (o.a === 1) core.setFailed('x')", True),
+        ("const o = { a: { b: 1, c: 1 } }\no.a.b = 2\n"
+         "if (o.a.b === 2 && o.a.c === 1) core.setFailed('x')", True),
+        ("const o = { a: { b: 1 } }\no.a.b = 2\nif (o.a.b === 1) core.setFailed('x')", False),
+        ("const o = { a: { b: {} } }\no.a['b'].c = 1\nif (o.a.b.c === 1) core.setFailed('x')", True),
+        # The value of the assignment is the value written.
+        ("const o = {}\nconst v = (o.x = 5)\nif (v === 5 && o.x === 5) core.setFailed('x')", True),
+        # Only where it's written: in a branch not taken it isn't.
+        ("const o = { ok: false }\nif (context.eventName === 'push') o.ok = true\n"
+         "if (o.ok) core.setFailed('x')",
+         False),
+        ("const o = { ok: false }\nif (context.eventName === 'issue_comment') o.ok = true\n"
+         "if (o.ok) core.setFailed('x')", True),
+        # The key is evaluated before the value (JavaScript's order).
+        ("const o = {}\nlet k = 'a'\no[k] = (k = 'b', 1)\n"
+         "if (o.a === 1 && k === 'b') core.setFailed('x')", True),
+        # A function writes the caller's object; its own object of the same name stays its own.
+        ("const state = { ok: false }\nfunction mark() { state.ok = true }\nmark()\n"
+         "if (state.ok) core.setFailed('x')", True),
+        ("const o = { ok: false }\nfunction f() {\n  const o = { ok: 1 }\n  o.ok = 2\n}\nf()\n"
+         "if (o.ok === false) core.setFailed('x')", True),
+        ("const seen = {}\nconst items = [1, 2]\nitems.forEach(x => { seen.last = x })\n"
+         "if (seen.last === 2) core.setFailed('x')", True),
+        # Copies are objects of their own.
+        ("const a = { ok: false }\nconst b = { ...a }\nb.ok = true\n"
+         "if (!a.ok && b.ok) core.setFailed('x')", True),
+        ("function make() { return { ok: false } }\nconst a = make()\nconst b = make()\nb.ok = true\n"
+         "if (!a.ok && b.ok) core.setFailed('x')", True),
+        # Compound operators: that property is unknown, the others stay.
+        ("const o = { n: 1, ok: true }\no.n += 1\nif (o.ok) core.setFailed('x')", True),
+        ("const o = { n: 1, ok: true }\no.n += 1\nif (o.n === 1) core.setFailed('x')", False),
+        ("const o = { s: 'a', ok: true }\no['s'] += 'b'\n"
+         "if (o.ok && o.s !== 'a') core.setFailed('x')", False),
+        # A property of undefined or null throws; reading the middle one throws before the value.
+        ("let o\n" + THREW % "o.x = 1", False),
+        ("const o = { a: null }\n" + THREW % "o.a.b = 1", False),
+        ("const o = {}\n" + THREW % "o.a.b = 1", False),
+        ("let o\n" + THREW % "o.a.b = 1", False),
+        ("let o\nlet ran = false\ntry { o.a.b = (ran = true) } catch {}\n"
+         "if (!ran) core.setFailed('x')", True),
+        ("let o\nlet ran = false\ntry { o.a = (ran = true) } catch {}\nif (ran) core.setFailed('x')", True),
+        # A promise kept in a property: it rejects where it's awaited, not where it's written.
+        ("const o = {}\no.p = Promise.reject(1)\n" + THREW % "await o.p", False),
+        ("const o = {}\n" + THREW % "o.p = Promise.reject(1)", True),
+        ("const o = {}\no.p = Promise.reject(1)\n"
+         "await o.p.catch(e => { if (e === 1) core.setFailed('x') })", True),
+        ("const o = {}\no.p = Promise.resolve({ data: 1 })\n"
+         "if (o.p.data === undefined) core.setFailed('x')", True),
+        ("const o = {}\nconst q = (o.p = Promise.resolve(2))\n"
+         "if ((await q) === 2) core.setFailed('x')", True),
+        ("const o = {}\no.p = Promise.resolve(1)\no.p = o.p.then(v => v + 1)\n"
+         "if ((await o.p) === 2) core.setFailed('x')", True),
+        # Calls that aren't promises stay values.
+        ("const o = {}\no.fs = require('fs')\nif (o.fs.existsSync('x')) core.setFailed('x')", False),
+    ],
+)  # fmt: skip
+def test_object_writes(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # Each object is shared: in JavaScript the step doesn't fail, and the write must not leave
+        # a name that still sees the old object (the step would look as if it failed).
+        "const a = { ok: false }\nconst b = a\nb.ok = true\nif (!a.ok) core.setFailed('x')",
+        "const a = { ok: false }\nconst b = a\na.ok = true\nif (!b.ok) core.setFailed('x')",
+        "const a = { ok: false }\nfunction mark(s) { s.ok = true }\nmark(a)\nif (!a.ok) core.setFailed('x')",
+        "const o = { ok: false }\nfunction mark(o) { o.ok = true }\nmark(o)\nif (!o.ok) core.setFailed('x')",
+        "const o = { ok: false }\nconst list = [o]\no.ok = true\nif (!list[0].ok) core.setFailed('x')",
+        "const o = { ok: false }\nconst box = { o }\no.ok = true\nif (!box.o.ok) core.setFailed('x')",
+        "const box = { o: { ok: false } }\nconst o = box.o\nbox.o.ok = true\nif (!o.ok) core.setFailed('x')",
+        "const box = { o: { ok: false } }\nconst o = box.o\no.ok = true\nif (!box.o.ok) core.setFailed('x')",
+        "const o = { ok: false }\nconst s = new Set([o])\no.ok = true\n"
+        "for (const x of s) { if (!x.ok) core.setFailed('x') }",
+        "const o = { ok: false }\nconst p = Promise.resolve(o)\no.ok = true\n"
+        "if (!(await p).ok) core.setFailed('x')",
+        "const o = { ok: false }\nconst m = new Map([['k', o]])\no.ok = true\n"
+        "if (!m.get('k').ok) core.setFailed('x')",
+        # The object reaches itself: o.self.self is o.
+        "const o = {}\no.self = o\nif (o.self.self !== o) core.setFailed('x')",
+        # A key that isn't known, and __proto__ (which sets the prototype, not a property).
+        "const o = { ok: true }\no[context.payload.key] = false\nif (o.ok) core.setFailed('x')",
+        "const o = {}\no['__proto__'] = { ok: true }\nif (!o.ok) core.setFailed('x')",
+        "const o = {}\no[1] = 'a'\nif (o['1'] !== 'a') core.setFailed('x')",
+        # Not a plain object of the script: an array, the context, a spread of it.
+        "const a = [false]\nconst b = a\na[0] = true\nif (!b[0]) core.setFailed('x')",
+        "context.actor = 'octocat'\nif (context.actor === 'octocat') core.setFailed('x')",
+        "context.actor = 'octocat'\nif (context.actor !== 'octocat') core.setFailed('x')",
+        "const c = context\nc.actor = 'octocat'\nif (c.actor !== 'octocat') core.setFailed('x')",
+        "const req = { ...context.repo, n: 1 }\nreq.n = 2\nif (req.n === 2) core.setFailed('x')",
+    ],
+)
+def test_object_writes_not_followed(script):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is False
+
+
+def test_object_writes_after_the_value_changed_the_name():
+    # The value puts a new object in `o`; the write goes to the old one, which nothing sees.
+    script = "let o = {}\no.x = (o = { y: 1 }, 2)\nif (o.y === 1 && o.x === undefined) core.setFailed('x')"
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is True

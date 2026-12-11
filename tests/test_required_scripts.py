@@ -367,6 +367,29 @@ def test_module_exports_is_read_in_the_file():
     assert js(script, files).fails is False
 
 
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # The file's state is shared by its functions: a write to it isn't followed (the
+        # step doesn't fail in JavaScript; a write to a copy would leave `check` seeing false).
+        ("const lib = require('./.github/scripts/state.js')\nlib.mark()\n"
+         "if (!lib.check()) core.setFailed('x')\n", False),
+        # An object of the function's own is written as any other.
+        ("const lib = require('./.github/scripts/state.js')\n"
+         "if (lib.fresh().ok === true) core.setFailed('x')\n", True),
+    ],
+)  # fmt: skip
+def test_writes_in_a_required_file(script, fails):
+    files = {
+        ".github/scripts/state.js": "const state = { ok: false }\n"
+        "exports.mark = () => { state.ok = true }\n"
+        "exports.check = () => state.ok\n"
+        "exports.fresh = () => { const o = { ok: false }; o.ok = true; return o }\n"
+    }
+    r = js(script, files)
+    assert r is not None and r.fails is fails
+
+
 def test_a_throw_elsewhere_in_a_required_file_is_no_check(tmp_path):
     # The script runs nothing that asks; the file has the API and a throw in an unused helper.
     utils = (

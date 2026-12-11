@@ -1,5 +1,62 @@
 # Progress log
 
+## 2026-12-11: writes to an object's property in jscript
+
+Why: next step 2 of the entry below. `_assign` made the whole object unknown on any member
+write, so a check that keeps its answer in an object of its own (`result.allowed = ...; if
+(!result.allowed) core.setFailed(...)`) went both ways and was reported, and a promise kept in a
+property (`state.p = github.rest...()`) was thrown where it was written. Worse, only the name
+written through became unknown: another name for the same object kept the old value
+(`const b = a; b.ok = true; if (!a.ok) core.setFailed(...)` looked as if it failed).
+
+Acceptance criteria (docs/plans/2026-12-11-object-writes.md):
+- `o.x = v`, `o['x'] = v`, `o.a.b = v` on a plain object of the script change that property;
+  the others stay known. `o.p = <promise>` keeps it like `p = <promise>`.
+- Shared objects (two names, a parameter, an array, another object, a Map/Set, a promise, a
+  required file's functions, `o.self = o`), unknown keys and `__proto__`: every name that can see
+  the object becomes unknown. Foreign values (`context`, `github`, `core`, `process.env`, a
+  spread of `context`): the written name becomes unknown, as before.
+- JS order: keys before the value; a property of undefined/null throws.
+
+Done:
+- `jscript.py`: `_write` (keys, then value, then `_put`), `_put` (copy-on-write when `_alone`,
+  otherwise every name reaching the objects written into becomes unknown), `_alone` and
+  `_references` (identity count through dicts, lists, promises, Maps/Sets and a required file's
+  function scope), `_promised` split out of `_keep`. `_invoke`/`_back`: the caller's names a
+  function hides wait in the env under `_hidden(name)` (so `function f(o) { o.x = 1 }; f(o)` sees
+  the sharing) and come back from there.
+- Tests: 65 more (63 in `test_jscript.py`, 2 in `test_required_scripts.py`); 1557 in total.
+  45 of them fail on main; 13 of those are shared-object cases where main left a stale name
+  and said "fails".
+- README (How it works, limits), CHANGELOG v0.43.0 section (version not bumped: v0.43.0 isn't
+  tagged yet), module docstring.
+
+What the corpora showed: same output as main (148/56/141 files, 0 diff lines). Of 446
+github-script steps, 35 ask the permission API and none of them writes its answer into an
+object; one (a dispatch step) writes `inputs.providers = ...` after the check, which doesn't
+change its decision.
+
+Verified locally:
+- `pytest -q -W error`: 1557 passed. `ruff check`, `ruff format --check`: clean.
+  `release_check.py`: 0 errors (warning: v0.43.0 not tagged yet, expected).
+- Mutation checks: 21 mutants, all killed in the end. Three survived the first round: a float
+  key allowed (`o[1]` and `o['1']` are one property in JS; test added), dropping the throw for a
+  middle `undefined` (test added) and counting the thrown reason (dead code: a path that runs
+  throws nothing; removed).
+
+Not verified: no real workflow in the corpora writes its permission answer into an object, so
+the gain is shown only by the unit tests. Trade-off: a loop over an unknown list that keeps
+changing a property (`o.n = o.n + 1`) no longer settles in 8 rounds, so such a script is left
+to the text guess (on main it was followed with `o` unknown); a name counter (`n = n + 1`)
+already behaved this way. No corpus script does it (same output).
+
+Next steps:
+1. Tag v0.43.0 (owner's OK) once this is merged.
+2. `delete o.x`, `o.n++`/`--` and array element writes (`a[0] = v`, `a.push(v)`): the same
+   copy-on-write with the same sharing check.
+3. Widen a loop over an unknown list that keeps changing a value (a counter) to unknown after a
+   round instead of giving up after 8.
+
 ## 2026-12-11: promises kept by an assignment in jscript
 
 Why: next step 2 (the assignment half). `let p; p = <permission call>` threw the 404 where it

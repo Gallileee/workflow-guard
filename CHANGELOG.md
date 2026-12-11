@@ -29,9 +29,43 @@ that assigns a `let` outside it, and for the assignment used as a value
 (`await (p = github.rest...()).catch(...)`). `p = p.catch(...)` (or `.then`/`.finally`) keeps
 the handled outcome.
 
-Only `=` with a plain name keeps a promise; one stored in an object's property
-(`state.p = github.rest...()`) is not followed yet. On the three corpora the output is the same
-as v0.42.0.
+Only `=` keeps a promise (not `+=`-style operators or a pattern), in a plain name or in an
+object's property (below).
+
+### Writes to an object's property are followed
+
+A write to a property made the whole object unknown, so a check that keeps its answer in an
+object of its own went both ways and was reported even when it stops the stranger:
+
+```js
+const result = { allowed: false }
+try {
+  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })
+  result.allowed = ['admin', 'write'].includes(data.permission)
+} catch (e) {
+  core.warning(e.message)
+}
+if (!result.allowed) core.setFailed('no')
+```
+
+Now `o.x = v`, `o['x'] = v` (a key known to be a string) and `o.a.b = v` (when `o.a` is a
+known object) change that property and leave the others known, in a branch, a loop, a callback
+or a function that writes an object outside it. `state.p = github.rest...()` keeps the promise
+in the property as `p = ...` does in a name (`await state.p`, `state.p.catch(...)`,
+`Promise.allSettled([state.p])`). As in JavaScript the key comes before the value, and a
+property of `undefined` or `null` throws.
+
+JavaScript objects are shared by reference, so a write is followed only when nothing else can
+see the object. When another name, a parameter, an array, another object, a Map or Set, a
+promise or a required file's functions hold it too, or the key isn't a known string, or it is
+`__proto__`, every name that can see the object becomes unknown. Before, only the name written
+through did, and the others kept the old value: `const b = a; b.ok = true; if (!a.ok)
+core.setFailed(...)` looked as if it failed, a missed finding. A write to an array's element
+isn't followed either (every name that sees the array becomes unknown). A write to `context`,
+`github`, `core`, `process.env` or a spread of `context` makes that name unknown, as before.
+
+None of the 35 github-script steps in the three corpora that ask the permission API writes its
+answer into an object. On the three corpora the output is the same as v0.42.0.
 
 ## v0.42.0 — WG010: github-script checks in a file of the repository (2026-12-11)
 

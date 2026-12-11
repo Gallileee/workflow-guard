@@ -28,9 +28,11 @@ expressions around them: ``!``, ``&&``, ``||``, ``??``, ``? :``, ``===``/``!==``
 ``Object.keys``/``values``/``entries``, and promises: ``.then``/``.catch``/``.finally`` run their
 handler on the outcome, ``Promise.allSettled`` (a literal list), ``Promise.resolve``/``reject``
 (see ``_settle`` for what rejects and what throws), and a promise kept in a name
-(``const p = github.rest...()`` or ``p = github.rest...()``, see ``_kept``) until it's awaited
-or handled. A condition it
-can't decide goes both ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow
+(``const p = github.rest...()`` or ``p = github.rest...()``, see ``_kept``) or in a property
+(``state.p = github.rest...()``) until it's awaited or handled. A write to a property of an
+object of the script's own (``o.x = v``, ``o['x'] = v``, ``o.a.b = v``) changes it where nothing
+else can see the object; otherwise every name that can becomes unknown (see ``_put``). A
+condition it can't decide goes both ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow
 functions with an expression or a block) run where they are called, with their own parameters and declarations
 (``async``/``await`` change nothing here); ``.some``, ``.every``, ``.find``, ``.findIndex``,
 ``.filter``, ``.map`` and ``.forEach`` call their callback for each element of a known list (on
@@ -1354,43 +1356,150 @@ def _binary(node: _Node, env: _Env) -> Values:
     return _map2(node.children[0], node.children[1], env, apply)
 
 
-def _keep(node: _Node, env: _Env, name: str) -> Values:
-    """``name = node`` for a promise worth keeping (``_kept``): it settles now, on each path, and
-    the name holds the outcome; a rejection's reason waits in the promise, not in the env."""
+def _promised(node: _Node, env: _Env) -> Values:
+    """``node``, a promise worth keeping (``_kept``), settled now: on each path the promise with
+    its outcome; a rejection's reason waits in the promise, not in the env."""
     fulfilled, rejected, thrown = _settle(node, env)
-    out = [(e.with_name(name, _Promise(True, v)), _Promise(True, v)) for e, v in fulfilled]
+    out: list[tuple[_Env, object]] = [(e, _Promise(True, v)) for e, v in fulfilled]
     for e in rejected:
         e2, reason = e.caught()
-        out.append((e2.with_name(name, _Promise(False, reason)), _Promise(False, reason)))
+        out.append((e2, _Promise(False, reason)))
     return out, thrown
+
+
+def _keep(node: _Node, env: _Env, name: str) -> Values:
+    """``name = node`` for a promise worth keeping: the name holds it."""
+    out, thrown = _promised(node, env)
+    return [(e.with_name(name, p), p) for e, p in out], thrown
 
 
 def _assign(node: _Node, env: _Env) -> Values:
     target, value = node.children
     if node.value == "=" and target.kind == "name" and _kept(value, env):
         return _keep(value, env, str(target.value))
-    out, thrown = _eval(value, env)
-    if node.value != "=":
-        out = [(e, UNKNOWN) for e, _ in out]
-    if target.kind == "name":
-        return [(e.with_name(str(target.value), v), v) for e, v in out], thrown
     path = _callee_path(target)
-    if (
+    if target.kind in ("member", "index") and not (
         path
         and len(path) >= 2
         and (
             (env.names.get(path[0]) is _MODULE and path[1] == "exports") or env.names.get(path[0]) is _EXPORTS
         )
     ):
+        return _write(target, value, str(node.value), env)
+    out, thrown = _eval(value, env)
+    if node.value != "=":
+        out = [(e, UNKNOWN) for e, _ in out]
+    if target.kind == "name":
+        return [(e.with_name(str(target.value), v), v) for e, v in out], thrown
+    if path and len(path) >= 2:
         return [(_export(e, path[2:] if path[0] == "module" else path[1:], v), v) for e, v in out], thrown
-    if target.kind in ("member", "index"):
-        # obj.x = v: the object isn't followed after that.
-        root = target
-        while root.kind in ("member", "index"):
-            root = root.children[0]
-        if root.kind == "name":
-            return [(e.with_name(str(root.value), UNKNOWN), v) for e, v in out], thrown
     raise Unsupported("assignment target")
+
+
+def _write(target: _Node, value: _Node, op: str, env: _Env) -> Values:
+    """``obj.a.b = value`` (or ``obj[key]``): the keys first, then the value (JavaScript's order),
+    then the write (``_put``). A promise worth keeping is kept in the property."""
+    steps: list[_Node] = []
+    root = target
+    while root.kind in ("member", "index"):
+        steps.append(root)
+        root = root.children[0]
+    if root.kind != "name":
+        raise Unsupported("assignment target")
+    steps.reverse()
+    states, thrown = _seq([s.children[1] for s in steps if s.kind == "index"], env, lambda vals: vals)
+    values: list[tuple[_Env, object]] = []
+    for e, computed in states:
+        given = iter(computed)  # type: ignore[call-overload]
+        keys = [str(s.value) if s.kind == "member" else _key(next(given)) for s in steps]
+        held = e.names.get(str(root.value), UNKNOWN)
+        chain = [held]  # the objects written into, root's first (`o`, then `o.a`)
+        try:
+            for key in keys[:-1]:
+                chain.append(_member(chain[-1], key))  # throws on undefined or null
+        except _Throw:
+            thrown.append(e)
+            continue
+        if op == "=" and _kept(value, e):
+            out, err = _promised(value, e)
+        else:
+            out, err = _eval(value, e)
+            if op != "=":
+                out = [(e2, UNKNOWN) for e2, _ in out]
+        thrown += err
+        for e2, v in out:
+            try:
+                values.append((_put(e2, str(root.value), chain, keys, v), v))
+            except _Throw:
+                thrown.append(e2)
+    return _cap(values), thrown
+
+
+def _put(env: _Env, root: str, chain: list[object], keys: list[object], value: object) -> _Env:
+    """``root.k1.k2 = value``: ``chain`` holds what ``root`` and ``root.k1`` were before the
+    value was evaluated. Values are shared between paths and names, so the write makes new
+    objects (copy-on-write); that's only right for plain objects of the script nothing else can
+    see (``_alone``). Otherwise every name that can see one of them becomes unknown; a write to
+    anything else (``context``, ``github``, an array, a function) makes the name unknown, as
+    before."""
+    if chain[-1] is None or chain[-1] is UNDEFINED:
+        raise _Throw  # setting a property of undefined or null
+    if root not in env.names:
+        return env.with_name(root, UNKNOWN)  # github, core, process: not followed after that
+    held = chain[0]
+    if (
+        env.names[root] is held
+        and all(type(o) is dict for o in chain)
+        and all(isinstance(k, str) and k != "__proto__" for k in keys)
+        and _alone(env, chain, value)
+    ):
+        new = value
+        for o, key in zip(reversed(chain), reversed(keys), strict=True):
+            new = {**o, key: new}  # type: ignore[dict-item]
+        return env.with_name(root, new)
+    ours = [o for o in chain if isinstance(o, (dict, list)) and not isinstance(o, _Context)]
+    names = {k: UNKNOWN if ours and _references([v], ours) else v for k, v in env.names.items()}
+    if env.names[root] is held:
+        names[root] = UNKNOWN
+    return _Env(names, env.outputs, env.failed, env.asked, env.reason)
+
+
+def _alone(env: _Env, chain: list[object], value: object) -> bool:
+    """Is each object of ``chain`` seen once only (through the one before it), by every value
+    the env holds, and not by ``value``? An object bound to two names, kept by an array, another
+    object, a Map or Set, a promise or a required file's functions is shared, and writing a copy
+    of it would leave the others seeing the old one."""
+    counts = _references(list(env.names.values()), chain)  # (a path that runs throws nothing)
+    return all(n == 1 for n in counts.values()) and not _references([value], chain)
+
+
+def _references(values: list[object], targets: list[object]) -> dict[int, int]:
+    """How often each of ``targets`` (by identity) is reached from ``values``; only the ones
+    reached are in it. What's inside a value reached twice is looked at once, which is enough to
+    tell one from more than one: a target inside it is also reached through its own parent (or
+    is that value)."""
+    wanted = {id(t) for t in targets}
+    counts: dict[int, int] = {}
+    seen: set[int] = set()
+    todo = list(values)
+    while todo:
+        v = todo.pop()
+        if id(v) in wanted:
+            counts[id(v)] = counts.get(id(v), 0) + 1
+        if id(v) in seen:
+            continue
+        seen.add(id(v))
+        if isinstance(v, dict):
+            todo += v.values()
+        elif isinstance(v, list):
+            todo += v
+        elif isinstance(v, _Promise):
+            todo.append(v.value)
+        elif isinstance(v, _Collection):
+            todo += [x for pair in v.pairs for x in pair]
+        elif isinstance(v, _Fn) and v.scope is not None:
+            todo += v.scope.values()
+    return counts
 
 
 def _callee_path(node: _Node) -> list[str] | None:
@@ -1455,14 +1564,17 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
     _DEPTH[0] += 1
     _HOME.append(fn.home if fn.home is not None else _HOME[-1])
     try:
-        base = env
-        if fn.scope is not None:  # a required file's function sees the file's names first
-            base = _Env({**env.names, **fn.scope}, env.outputs, env.failed, env.asked, env.reason)
+        local = _locals(fn.body, fn.params) | set(fn.scope or ())
+        # The caller's names the function hides stay in the env under a name of their own
+        # (still seen by a write, `_alone`), and come back from there.
+        hidden = {_hidden(k): env.names[k] for k in local if k in env.names}
+        base = _Env(
+            {**env.names, **hidden, **(fn.scope or {})}, env.outputs, env.failed, env.asked, env.reason
+        )
         try:
             inner = _bind(fn.params, list(args), base)
         except _Throw:
             return [], [env]  # a parameter pattern on undefined or null
-        local = _locals(fn.body, fn.params) | set(fn.scope or ())
         values: list[tuple[_Env, object]] = []
         thrown: list[_Env] = []
         if fn.block:
@@ -1486,9 +1598,15 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
 
 
 def _back(after: _Env, before: _Env, local: set[str]) -> _Env:
-    names = {k: v for k, v in after.names.items() if k not in local}
-    names.update({k: v for k, v in before.names.items() if k in local})
+    hidden = {_hidden(k): k for k in local if k in before.names}
+    names = {k: v for k, v in after.names.items() if k not in local and k not in hidden}
+    names.update({k: after.names[h] for h, k in hidden.items()})
     return _Env(names, after.outputs, after.failed, after.asked, after.reason)
+
+
+def _hidden(name: str) -> str:
+    """Where a caller's ``name`` waits while the function called (this deep) hides it."""
+    return f"\x03{_DEPTH[0]}:{name}"
 
 
 def _callback(method: str, items: object, fn: _Fn, env: _Env) -> Values:
