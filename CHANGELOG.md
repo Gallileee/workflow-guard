@@ -4,7 +4,36 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.42.0 — WG010: github-script checks in a file of the repository
+## v0.43.0 — WG010: promises kept by an assignment in github-script checks
+
+### A promise assigned to a name is followed like one declared with it
+
+Since v0.41.0 a permission check that starts the API call first and handles its promise later
+(`const p = github.rest.repos.getCollaboratorPermissionLevel(...)`, then `await p.catch(...)`)
+is followed. The same check written with the name declared first and assigned later was not:
+
+```js
+let p
+p = github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })
+const r = await p.catch(() => null)
+if (r) core.setFailed('answered')
+```
+
+The evaluator took the assignment as awaited where it stood, so the 404 a stranger gets was
+thrown there and the step looked as if it failed for them, though the `null` lets them through:
+a missed finding. Now `p = <promise>` keeps the promise in `p` exactly as `const p = <promise>`
+does: `await p`, `p.then`/`.catch`/`.finally`, `Promise.all([p, q])`,
+`Promise.allSettled([p])` and `return p` decide as the call written in place, and the 404's
+`status` reaches `catch (e)` through the name. That holds in a branch, a loop, or a function
+that assigns a `let` outside it, and for the assignment used as a value
+(`await (p = github.rest...()).catch(...)`). `p = p.catch(...)` (or `.then`/`.finally`) keeps
+the handled outcome.
+
+Only `=` with a plain name keeps a promise; one stored in an object's property
+(`state.p = github.rest...()`) is not followed yet. On the three corpora the output is the same
+as v0.42.0.
+
+## v0.42.0 — WG010: github-script checks in a file of the repository (2026-12-11)
 
 ### A check that `require`s a script of the repository is followed
 

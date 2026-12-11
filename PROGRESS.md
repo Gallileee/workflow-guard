@@ -1,5 +1,46 @@
 # Progress log
 
+## 2026-12-11: promises kept by an assignment in jscript
+
+Why: next step 2 (the assignment half). `let p; p = <permission call>` threw the 404 where it
+was assigned, while `const p = <permission call>` (v0.41.0) kept it in the name. A check that
+handles the promise later (`const r = await p.catch(() => null); if (r) ...`) then looked as if
+it stopped the stranger on every path, though the `null` lets them through: a missed finding.
+
+Acceptance criteria (docs/plans/2026-12-11-assigned-promises.md):
+- `p = <promise>` then `await p`, `p.catch`/`.then`/`.finally`, `Promise.allSettled([p])`,
+  `Promise.all([p, q])` decide as `const p = <promise>`; the 404's reason goes with `p`.
+- `p = p.catch(...)` keeps the handled outcome; the assignment's own value is the promise.
+- Only `=` with a plain name; `require()`/`String()` stay values; a `github` of the script's
+  own isn't the API; a property (`o.p = ...`) doesn't touch a name `p`.
+
+Done:
+- `jscript.py`: `_keep(node, env, name)` (settle now, bind `_Promise(True, v)` /
+  `_Promise(False, reason)` per path, reason taken out with `caught()`), used by the
+  declaration and by `_assign` for `=` with a name target when `_kept` holds.
+- `p = p.catch(...)` needed nothing more (`_kept` takes handler chains, `_settle` follows the
+  handler on the old promise).
+- Object properties (`state.p = github...()`) left out: `_assign` makes the whole object
+  unknown on any member write, so it needs object mutation first (next step 2).
+- Tests: 38 more in `test_jscript.py` (10 checks that fail on a no, 5 that let the stranger
+  through, 22 semantics cases with "only there" twins, 1 on `||=`); 1492 in total. 13 of them
+  fail on main (all 5 let-through checks among them).
+- README (How it works, limits), CHANGELOG v0.43.0, version 0.43.0, v0.42.0 heading dated.
+
+What the corpora showed: no change (no corpus check assigns a promise to a declared name).
+
+Verified locally:
+- `pytest -q -W error`: 1492 passed. `ruff check`, `ruff format --check`: clean.
+  `release_check.py`: 0 errors (warning: v0.43.0 not tagged yet, expected).
+- All three corpora (148/56/141 files): same output as main, 0 diff lines.
+- Mutation checks: 13 mutants, 12 killed. Four survived the first round (the target-kind
+  guard, the assignment's own value, the throw in the arguments for both `const` and `=`) and
+  got tests. The survivor drops the `=` guard: it only changes `p += <promise>`, where the
+  answer is unknown either way (a string in JS, UNKNOWN here), so no correct test tells them apart.
+
+Not verified: no real workflow in the corpora uses the pattern, so the gain is shown only by
+the unit tests.
+
 ## 2026-12-11 (scheduled run): helper scripts of the repository in jscript
 
 Why: next step 2 (the `require()` half). github-script's own docs suggest
@@ -1678,9 +1719,10 @@ Environment note: the scoop-installed Python 3.12 can't create a venv on this ma
 
 ## Next steps (in order)
 
-1. Tag `v0.42.0` on the merge commit and publish its release from CHANGELOG.md (needs the
-   owner's OK; v0.41.0 was released on 2026-12-06).
-2. `jscript.py`: promises kept by an assignment (`let p; p = call()`), and `require` of a path
+1. Tag `v0.43.0` on its merge commit and publish its release from CHANGELOG.md (needs the
+   owner's OK; v0.42.0 was released on 2026-12-11).
+2. `jscript.py`: a promise kept in an object's property (`state.p = github...()`; needs
+   `_assign` to update a known object instead of making it unknown), and `require` of a path
    built with `path.join(process.env.GITHUB_WORKSPACE, ...)`.
 3. WG005: a label gate with a step that removes the label (`labeled` + `actions-ecosystem/
    action-remove-labels` before the checkout) as a recognised pattern, with a note on the

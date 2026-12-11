@@ -871,3 +871,133 @@ def test_kept_promises_that_let_a_stranger_through(script):
 def test_kept_promises(script, fails):
     r = run(script, {}, "NONE")
     assert r is not None and r.fails is fails
+
+
+ASSIGNED = f"let p\np = {PERMISSION}\n"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The name comes first; the call's promise is kept in it by an assignment.
+        ASSIGNED + "const { data } = await p\nif (data.permission !== 'admin') core.setFailed('no')",
+        ASSIGNED + "const res = await p.catch(() => null)\n"
+        "if (!res || res.data.permission !== 'admin') core.setFailed('no')",
+        ASSIGNED + "const level = await p.then(r => r.data.permission, () => 'none')\n"
+        "if (level !== 'write') throw new Error('no')",
+        ASSIGNED + "const [r] = await Promise.allSettled([p])\n"
+        "if (r.status !== 'fulfilled' || r.value.data.permission !== 'admin') core.setFailed('no')",
+        ASSIGNED + "const issue = github.rest.issues.get({ ...context.repo, issue_number: 1 })\n"
+        "const [perm] = await Promise.all([p, issue])\n"
+        "if (perm.data.permission !== 'admin') core.setFailed('no')",
+        ASSIGNED
+        + "try {\n  const { data } = await p\n  if (data.permission !== 'admin') core.setFailed('no')\n"
+        "} catch (e) {\n  if (e.status === 404) core.setFailed('not a collaborator')\n"
+        "  else core.warning('could not check')\n}",
+        # Reassigned with its handler, then awaited.
+        ASSIGNED + "p = p.catch(e => e.status === 404 ? null : { data: { permission: 'read' } })\n"
+        "const r = await p\nif (!r || r.data.permission !== 'admin') core.setFailed('no')",
+        # Assigned in a branch or inside a function to a name outside it.
+        f"let p = null\nif (context.eventName === 'issue_comment') p = {PERMISSION}\n"
+        "const r = p && await p.catch(() => null)\n"
+        "if (!r || r.data.permission !== 'admin') core.setFailed('no')",
+        f"let p\nfunction start() {{ p = {PERMISSION} }}\nstart()\n"
+        "const r = await p.catch(() => null)\nif (!r || r.data.permission !== 'admin') core.setFailed('no')",
+        # The assignment used as a value.
+        f"let p\nconst r = await (p = {PERMISSION}).catch(() => null)\n"
+        "if (!r || r.data.permission !== 'admin') core.setFailed('no')",
+    ],
+)
+def test_assigned_promises_in_checks_that_fail_on_a_no(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # Only the 404 path gets through each of these: it has to survive the assignment.
+        ASSIGNED + "const r = await p.catch(() => null)\nif (r) core.setFailed('answered')",
+        ASSIGNED
+        + "const [r] = await Promise.allSettled([p])\nif (r.status === 'fulfilled') core.setFailed('x')",
+        ASSIGNED + "try { await p; core.setFailed('answered') } catch (e) { if (e.status !== 404) throw e }",
+        ASSIGNED + "p = p.catch(() => null)\nif (await p) core.setFailed('answered')",
+        ASSIGNED + "p = p.then(() => true, () => false)\nif (await p) core.setFailed('answered')",
+    ],
+)
+def test_assigned_promises_that_let_a_stranger_through(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (False, True)
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # Without await an assigned promise is an object: no data on it, and truthy.
+        ("let p\np = Promise.resolve({ data: 1 })\nif (p.data === undefined) core.setFailed('x')", True),
+        ("let p = 0\np = Promise.resolve(0)\nif (p) core.setFailed('x')", True),
+        ("let p\np = Promise.resolve(2)\nif ((await p) === 2 && (await p) === 2) core.setFailed('x')", True),
+        # The rejection waits for the await: it throws there, not where it's assigned.
+        ("let p\np = Promise.reject(1)\n" + THREW % "await p", False),
+        ("let p\n" + THREW % "p = Promise.reject(1)", True),
+        (
+            "let p\np = Promise.reject(1)\ntry { await p } catch (e) { if (e === 1) core.setFailed('x') }",
+            True,
+        ),
+        ("let p\np = Promise.reject(1)\nawait p.catch(e => { if (e === 1) core.setFailed('x') })", True),
+        ("let p\np = Promise.reject(1)", False),
+        # The value of the assignment is the promise.
+        ("let p\nconst q = (p = Promise.resolve(3))\nif ((await q) === 3) core.setFailed('x')", True),
+        ("let p\n" + THREW % "const q = (p = Promise.reject(3))", True),
+        # Reassigned: the new promise, the handled outcome.
+        (
+            "let p\np = Promise.reject(1)\np = Promise.resolve(2)\nif ((await p) === 2) core.setFailed('x')",
+            True,
+        ),
+        (
+            "let p\np = Promise.reject(1)\np = p.catch(e => e + 1)\nif ((await p) === 2) core.setFailed('x')",
+            True,
+        ),
+        ("let p\np = Promise.reject(1)\np = p.finally(() => {})\n" + THREW % "await p", False),
+        (
+            "let p\np = Promise.resolve(1)\np = p.then(v => v + 1)\nif ((await p) === 2) core.setFailed('x')",
+            True,
+        ),
+        # Kept by an assignment inside a loop: still followed.
+        (
+            "let p\nfor (const x of [1, 2]) {\n  p = Promise.reject(x)\n"
+            "  await p.catch(e => { if (e === 2) core.setFailed('x') })\n}",
+            True,
+        ),
+        # Without await, what the assignment gives is the promise too.
+        (
+            "let p\nconst q = (p = Promise.resolve({ data: 1 }))\n"
+            "if (q.data === undefined) core.setFailed('x')",
+            True,
+        ),
+        # A throw in the arguments comes before the promise: it throws where it stands.
+        (THREW % "const p = Promise.resolve(undefined.x)", False),
+        ("let p\n" + THREW % "p = Promise.resolve(undefined.x)", False),
+        # A property isn't a name: `o.p = ...` leaves a `p` of the script alone.
+        ("const o = {}\nlet p = 1\no.p = Promise.resolve(2)\nif (p === 1) core.setFailed('x')", True),
+        # Calls that aren't promises stay values.
+        ("let fs\nfs = require('fs')\nif (fs.existsSync('x')) core.setFailed('x')", False),
+        ("let n\nn = String(1)\nif (n === '1') core.setFailed('x')", True),
+        # A github of the script's own isn't the API.
+        (
+            "const github = { x: () => ({ data: 1 }) }\nlet v\nv = github.x()\n"
+            "if (v.data === undefined) core.setFailed('x')",
+            False,
+        ),
+    ],
+)
+def test_assigned_promises(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
+
+
+def test_only_a_plain_assignment_keeps_a_promise():
+    # `p ||= <call>` isn't followed (as before): the step is left to the text guess.
+    assert run("let p = null\np ||= Promise.reject(1)\nawait p", {}, "NONE") is None

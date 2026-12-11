@@ -28,7 +28,8 @@ expressions around them: ``!``, ``&&``, ``||``, ``??``, ``? :``, ``===``/``!==``
 ``Object.keys``/``values``/``entries``, and promises: ``.then``/``.catch``/``.finally`` run their
 handler on the outcome, ``Promise.allSettled`` (a literal list), ``Promise.resolve``/``reject``
 (see ``_settle`` for what rejects and what throws), and a promise kept in a name
-(``const p = github.rest...()``, see ``_kept``) until it's awaited or handled. A condition it
+(``const p = github.rest...()`` or ``p = github.rest...()``, see ``_kept``) until it's awaited
+or handled. A condition it
 can't decide goes both ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow
 functions with an expression or a block) run where they are called, with their own parameters and declarations
 (``async``/``await`` change nothing here); ``.some``, ``.every``, ``.find``, ``.findIndex``,
@@ -1353,8 +1354,21 @@ def _binary(node: _Node, env: _Env) -> Values:
     return _map2(node.children[0], node.children[1], env, apply)
 
 
+def _keep(node: _Node, env: _Env, name: str) -> Values:
+    """``name = node`` for a promise worth keeping (``_kept``): it settles now, on each path, and
+    the name holds the outcome; a rejection's reason waits in the promise, not in the env."""
+    fulfilled, rejected, thrown = _settle(node, env)
+    out = [(e.with_name(name, _Promise(True, v)), _Promise(True, v)) for e, v in fulfilled]
+    for e in rejected:
+        e2, reason = e.caught()
+        out.append((e2.with_name(name, _Promise(False, reason)), _Promise(False, reason)))
+    return out, thrown
+
+
 def _assign(node: _Node, env: _Env) -> Values:
     target, value = node.children
+    if node.value == "=" and target.kind == "name" and _kept(value, env):
+        return _keep(value, env, str(target.value))
     out, thrown = _eval(value, env)
     if node.value != "=":
         out = [(e, UNKNOWN) for e, _ in out]
@@ -1954,15 +1968,8 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         if stmt.value is None:
             return [_End("normal", _bind(target, UNDEFINED, env))]
         if target.kind == "name" and _kept(stmt.value, env):  # type: ignore[arg-type]
-            # The promise settles now, on each path; its rejection waits in the name.
-            fulfilled, rejected, thrown = _settle(stmt.value, env)  # type: ignore[arg-type]
-            name = str(target.value)
-            ends = [_End("throw", e) for e in thrown]
-            ends += [_End("normal", e.with_name(name, _Promise(True, v))) for e, v in fulfilled]
-            for e in rejected:
-                e2, reason = e.caught()
-                ends.append(_End("normal", e2.with_name(name, _Promise(False, reason))))
-            return ends
+            kept, thrown = _keep(stmt.value, env, str(target.value))  # type: ignore[arg-type]
+            return [_End("throw", e) for e in thrown] + [_End("normal", e) for e, _ in kept]
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
         ends = [_End("throw", e) for e in thrown]
         for e, v in out:

@@ -427,8 +427,9 @@ be read or parsed, or bad arguments.
   swallows doesn't fail the step (and the `null` is followed). An API call, `Promise.reject` and
   an `async` function reject where they would throw; a throw in their arguments or in a function
   that isn't `async` comes first, and `.catch()` doesn't see it. A promise kept in a name
-  (`const p = github.rest...(...)`, or a `.then` chain, a `Promise` call or an `async`
-  function's call) settles where it's made and throws, or is handled, where it's used:
+  (`const p = github.rest...(...)`, or `let p` and later `p = github.rest...(...)`, or a
+  `.then` chain, a `Promise` call or an `async` function's call; `p = p.catch(...)` too)
+  settles where it's made and throws, or is handled, where it's used:
   `await p`, `p.catch(...)`, `Promise.all([p, q])`, `Promise.allSettled([p])` and `return p`
   (github-script awaits what the script returns). A file of the repository the script
   `require`s (`require('./.github/scripts/check.js')`, `.js` added when the path has none, or
@@ -634,7 +635,7 @@ CHANGELOG.md.
   association only in the forms `shell.py` follows (no `eval` or heredocs). A script that asks the
   permission API and that the evaluator can't follow (a heredoc, `eval`, `$(...)` that doesn't start with a function, a check of another
   user's permission, `env:` from the job or workflow) still counts when it has an `exit 1`
-  anywhere (a guess from its text), and so does a github-script with a `while`/`for (;;)` loop, `switch`, a class or a pattern on the left of an assignment (`core.setFailed`, `throw` or `process.exit(1)` in its text). In a github-script a promise is kept only by `const`/`let`/`var` with a plain name (not by an assignment or a pattern), and one that rejects and is never handled isn't taken as failing the step (whether Node then crashes depends on timing, so the step is reported); a function that isn't `async` but returns an API call's promise throws instead of rejecting. A check that may be skipped covers a later step only when that step's `if:` repeats its condition word for word (as parsed); a condition that implies it in another way (`x == 'a'` for `x != 'b'`) isn't seen. A pull request's ref saved
+  anywhere (a guess from its text), and so does a github-script with a `while`/`for (;;)` loop, `switch`, a class or a pattern on the left of an assignment (`core.setFailed`, `throw` or `process.exit(1)` in its text). In a github-script a promise is kept only in a plain name, by `const`/`let`/`var` or by `=` (not in an object's property, by `+=`-style operators or by a pattern), and one that rejects and is never handled isn't taken as failing the step (whether Node then crashes depends on timing, so the step is reported); a function that isn't `async` but returns an API call's promise throws instead of rejecting. A check that may be skipped covers a later step only when that step's `if:` repeats its condition word for word (as parsed); a condition that implies it in another way (`x == 'a'` for `x != 'b'`) isn't seen. A pull request's ref saved
   in a shell variable on one line and fetched on another isn't a checkout. A job output with an unknown part (`${{ github.run_id }}`)
   is unknown as a whole. Whether a script fails on a no is guessed from its text
   (`core.setFailed`, `throw`, `exit 1`, `grep -q`); a script that fails some other way
