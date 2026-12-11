@@ -2,6 +2,7 @@
 
 import pytest
 
+from workflow_guard import rules
 from workflow_guard.conditions import UNTRUSTED_ASSOCIATIONS
 from workflow_guard.jscript import run
 from workflow_guard.rules import check
@@ -275,3 +276,91 @@ def test_wg010_never_reads_out_of_the_repository(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     assert len(wg010_in(repo, "../../../outside.js", None)) == 1
+
+
+def test_wg010_follows_a_helper_that_only_reports(tmp_path):
+    # The shape of a real helper: it writes should_run, and the checkout waits for 'true'.
+    text = WORKFLOW.replace(
+        "      - uses: actions/github-script", "      - id: check\n        uses: actions/github-script"
+    ).replace(
+        "persist-credentials: false",
+        "persist-credentials: false\n        if: steps.check.outputs.should_run == 'true'",
+    )
+    helper = (
+        "module.exports = async ({ github, context, core }) => {\n"
+        "  const login = context.payload.comment.user.login\n"
+        "  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({\n"
+        "    ...context.repo, username: login })\n"
+        "  core.setOutput('should_run', ['admin', 'write'].includes(data.permission).toString())\n}\n"
+    )
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / ".github" / "scripts").mkdir()
+    (tmp_path / ".github" / "scripts" / "check.js").write_text(helper, encoding="utf-8")
+    wf = tmp_path / ".github" / "workflows" / "x.yml"
+    wf.write_text(text.format(sha="a" * 40, name="check.js"), encoding="utf-8")
+    found = [
+        f for f in check(Workflow.parse(wf.read_text(encoding="utf-8"), str(wf))) if f.rule_id == "WG010"
+    ]
+    assert found == []
+    # The same helper with a weak answer is reported.
+    (tmp_path / ".github" / "scripts" / "check.js").write_text(
+        helper.replace("'write'", "'read'"), encoding="utf-8"
+    )
+    rules._repo_file.cache_clear()
+    rules._js_run.cache_clear()
+    found = [
+        f for f in check(Workflow.parse(wf.read_text(encoding="utf-8"), str(wf))) if f.rule_id == "WG010"
+    ]
+    assert len(found) == 1
+
+
+def test_repo_file_stays_in_the_repository(tmp_path):
+    (tmp_path / "outside.js").write_text("x", encoding="utf-8")
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "in.js").write_text("y", encoding="utf-8")
+    assert rules._repo_file(str(tmp_path / "repo"), "in.js") == "y"
+    assert rules._repo_file(str(tmp_path / "repo"), "../outside.js") is None
+    assert rules._repo_file(str(tmp_path / "repo"), "missing.js") is None
+
+
+def test_the_files_names_are_gone_after_a_call():
+    files = {".github/scripts/check.js": "const allowed = ['admin']\nmodule.exports = async () => {}\n"}
+    script = (
+        CALL + "const { data } = await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,"
+        " username: context.actor})\n"
+        "if (!allowed.includes(data.permission)) core.setFailed('no')\n"
+    )
+    assert js(script, files).fails is False
+
+
+def test_github_passed_on_keeps_a_promise_in_a_name():
+    # The null from .catch lets the stranger through: not a check.
+    files = {
+        ".github/scripts/check.js": "module.exports = async ({ github, context, core }) => {\n"
+        "  const p = github.rest.repos.getCollaboratorPermissionLevel({\n"
+        "    ...context.repo, username: context.actor })\n"
+        "  const r = await p.catch(() => null)\n"
+        "  if (r && r.data.permission !== 'admin') core.setFailed('no')\n}\n",
+    }
+    assert decided(CALL, files) == (False, True)
+
+
+def test_a_method_of_a_required_object_rejects_where_it_throws():
+    files = {
+        ".github/scripts/check.js": "exports.check = async ({ github, context }) => {\n"
+        + ASK
+        + "  if (data.permission !== 'admin') throw new Error('no')\n}\n",
+    }
+    script = (
+        "const lib = require('./.github/scripts/check.js')\n"
+        "await lib.check({ github, context }).catch(() => core.setFailed('no'))\n"
+    )
+    assert decided(script, files) == (True, True)
+
+
+def test_module_exports_is_read_in_the_file():
+    files = {
+        ".github/scripts/check.js": "module.exports = { a: 1 }\nmodule.exports.b = module.exports.a + 1\n"
+    }
+    script = "const lib = require('./.github/scripts/check.js')\nif (lib.b !== 2) core.setFailed('x')\n"
+    assert js(script, files).fails is False

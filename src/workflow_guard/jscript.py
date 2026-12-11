@@ -2214,7 +2214,7 @@ def _require(spec: str) -> object:
             return _MODULES[name]
         text = read(name)
         if text is not None:
-            _MODULES[name] = _LOADING
+            _MODULES[name] = _LOADING  # a cycle: Unsupported now, not a RecursionError later
             _MODULES[name] = _load(name, text)
             return _MODULES[name]
     return _NOT_FOLLOWED
