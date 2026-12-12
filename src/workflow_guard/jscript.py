@@ -38,9 +38,13 @@ functions with an expression or a block) run where they are called, with their o
 ``.filter``, ``.map`` and ``.forEach`` call their callback for each element of a known list (on
 an unknown one: zero or one call, and an unknown result). ``for (const x of list)`` runs once
 per element of a known list (a string, a Map's entries, a Set), and round after round on an
-unknown one until no new state turns up (at most 8); ``break`` and ``continue`` work in it.
-Other loops, ``switch``, classes, recursion past 8 calls, patterns on the left of an assignment
-and a default that may throw or change something make the script unknown.
+unknown one until no new state turns up; ``while (test)`` and ``for (init; test; update)``
+run round after round while the test may be true (see ``_loop``). A name that keeps taking new
+values in a loop (a counter) becomes unknown after 8 (see ``_widen``); ``break`` and
+``continue`` work in every loop. ``x++``, ``--o.n`` and the other forms write the number one up
+or down; ``<``, ``>``, ``<=`` and ``>=`` compare two numbers or two strings.
+``do...while``, ``for...in``, ``switch``, classes, recursion past 8 calls, patterns on the left
+of an assignment and a default that may throw or change something make the script unknown.
 
 ``${{ }}`` in the script is pasted in before it runs; its value (see
 ``conditions.stranger_text``) is put where it stands, inside a string or not.
@@ -50,6 +54,7 @@ from __future__ import annotations
 
 import json
 import math
+import operator
 import posixpath
 import re
 from collections.abc import Callable, Mapping
@@ -481,7 +486,13 @@ class _Parser:
                     raise Unsupported("a function statement without a name")
                 return _Node("fundecl", node.value, node.children)
             if word == "for":
-                return self.for_of()
+                return self.for_loop()
+            if word == "while":
+                self.i += 1
+                self.take("(")
+                test = self.expression()
+                self.take(")")
+                return _Node("loop", None, (None, test, None, self.body()))
             if word in ("break", "continue"):
                 self.i += 1
                 nxt = self.peek()
@@ -489,25 +500,45 @@ class _Parser:
                     raise Unsupported(f"{word} with a label")
                 self.end()
                 return _Node(word)
-            if word in ("while", "do", "switch", "class", "with", "yield", "import"):
+            if word in ("do", "switch", "class", "with", "yield", "import"):
                 raise Unsupported(word)
         node = self.expression()
         self.end()
         return _Node("expr", node)
 
-    def for_of(self) -> _Node:
+    def for_loop(self) -> _Node:
+        """``for (const x of items)`` (a ``forof`` node) or ``for (init; test; update)`` (a
+        ``loop`` node with (init, test, update, body), each of the first three may be None)."""
         self.take("for")
         self.take("(")
-        if not self.is_name("const", "let", "var"):
-            raise Unsupported("for loop")
-        self.i += 1
-        target = self.binding()
-        if not self.is_name("of"):
-            raise Unsupported("for loop that isn't for...of")
-        self.i += 1
-        iterable = self.expression()
+        start = self.i
+        if self.is_name("const", "let", "var"):
+            self.i += 1
+            target = self.binding()
+            if self.is_name("of"):
+                self.i += 1
+                iterable = self.expression()
+                self.take(")")
+                return _Node("forof", target, (iterable, self.body()))
+            if self.is_name("in"):
+                raise Unsupported("for...in")
+            self.i = start
+        init = None
+        if self.is_name("const", "let", "var"):
+            self.i += 1
+            decls = [self.declarator()]
+            while self.is_op(","):
+                self.i += 1
+                decls.append(self.declarator())
+            init = _Node("block", decls)
+        elif not self.is_op(";"):
+            init = _Node("expr", self.expression())
+        self.take(";")
+        test = None if self.is_op(";") else self.expression()
+        self.take(";")
+        update = None if self.is_op(")") else self.expression()
         self.take(")")
-        return _Node("forof", target, (iterable, self.body()))
+        return _Node("loop", None, (init, test, update, self.body()))
 
     def function(self) -> _Node:
         """``[async] function [name](params) { body }``: a node with the name (or None) and
@@ -696,11 +727,13 @@ class _Parser:
             op = self.take().value
             return _Node("unary", op, (self.unary(),))
         if self.is_op("++", "--"):
-            raise Unsupported("++")
+            op = self.take().value
+            return _Node("update", (op, True), (self.unary(),))
         node = self.postfix(self.primary())
-        if self.is_op("++", "--"):
+        tok = self.peek()
+        if self.is_op("++", "--") and tok is not None and not tok.newline:
             self.i += 1
-            return _Node("unary", "++", (node,))
+            return _Node("update", (tok.value, False), (node,))
         return node
 
     def postfix(self, node: _Node) -> _Node:
@@ -889,7 +922,8 @@ def _unwrap(values: list[tuple[_Env, object]]) -> tuple[list[tuple[_Env, object]
 
 _DEPTH: list[int] = [0]  # how many calls deep (one run at a time)
 _MAX_DEPTH = 8
-_MAX_ROUNDS = 8
+_MAX_ROUNDS = 64  # rounds of one loop before it's given up on
+_WIDEN_AFTER = 8  # values a name takes at a loop's start before it's widened to UNKNOWN
 _CALLBACKS = {"some", "every", "find", "findIndex", "filter", "map", "forEach"}
 _HANDLERS = {"then", "catch", "finally"}
 
@@ -1172,6 +1206,8 @@ def _eval(node: _Node, env: _Env) -> Values:
         )
     if kind == "unary":
         return _unary(node, env)
+    if kind == "update":
+        return _update(node, env)
     if kind == "binary":
         return _binary(node, env)
     if kind == "cond":
@@ -1301,8 +1337,6 @@ def _unary(node: _Node, env: _Env) -> Values:
         out, thrown = _eval(node.children[0], env)
         fulfilled, rejected = _unwrap(out)
         return fulfilled, thrown + rejected
-    if op == "++":
-        raise Unsupported("++")
 
     def apply(v: object) -> object:
         if op == "!":
@@ -1351,9 +1385,58 @@ def _binary(node: _Node, env: _Env) -> Values:
                 ta, tb = _text(a), _text(b)
                 return ta + tb if isinstance(ta, str) and isinstance(tb, str) else UNKNOWN
             return UNKNOWN
+        if op in ("<", ">", "<=", ">="):
+            if isinstance(a, float) and isinstance(b, float):
+                return _COMPARE[op](a, b)
+            if isinstance(a, str) and isinstance(b, str):  # JavaScript compares UTF-16 code units
+                return _COMPARE[op](a.encode("utf-16-be"), b.encode("utf-16-be"))
+            return UNKNOWN
         return UNKNOWN
 
     return _map2(node.children[0], node.children[1], env, apply)
+
+
+_COMPARE: dict[str, Callable[..., bool]] = {
+    "<": operator.lt,
+    ">": operator.gt,
+    "<=": operator.le,
+    ">=": operator.ge,
+}
+
+
+def _number(value: object) -> object:
+    """JavaScript's ``Number(value)`` where it's known: undefined is NaN, null 0, booleans 0/1;
+    a string, an object or an unknown value is UNKNOWN."""
+    if isinstance(value, bool):
+        return float(value)
+    if isinstance(value, float):
+        return value
+    if value is None:
+        return 0.0
+    if value is UNDEFINED:
+        return math.nan
+    return UNKNOWN
+
+
+def _update(node: _Node, env: _Env) -> Values:
+    """``x++``, ``--o.n``: the target is read, the number one up or down is written through
+    ``_assign`` (so a property of an object of the script is copy-on-write), and the value is
+    the old number (postfix) or the new one (prefix)."""
+    op, prefix = node.value  # type: ignore[misc]
+    (target,) = node.children
+    if target.kind not in ("name", "member", "index") or (
+        target.kind == "index" and target.children[1].kind not in ("name", "literal")
+    ):
+        raise Unsupported("++ on that")  # the key would be evaluated twice
+    out, thrown = _eval(target, env)
+    values: list[tuple[_Env, object]] = []
+    for e, old in out:
+        n = _number(old)
+        new = n + (1.0 if op == "++" else -1.0) if isinstance(n, float) else UNKNOWN
+        written, err = _assign(_Node("assign", "=", (target, _Node("literal", new))), e)
+        thrown += err
+        values += [(e2, new if prefix else n) for e2, _ in written]
+    return _cap(values), thrown
 
 
 def _promised(node: _Node, env: _Env) -> Values:
@@ -2078,6 +2161,8 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         return [_End(kind, env)]
     if kind == "forof":
         return _for_of(stmt, env)
+    if kind == "loop":
+        return _loop(stmt, env)
     if kind == "expr":
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
         return [_End("normal", e) for e, _ in out] + [_End("throw", e) for e in thrown]
@@ -2181,27 +2266,108 @@ def _for_of(stmt: _Node, env: _Env) -> list[_End]:
                 current = [e.env for e in _dedupe([_End("normal", e) for e in again])]
             ends += [_End("normal", e) for e in current]
             continue
-        seen = {start.key()}
-        current = [start]
+        history: dict[str, set[str]] = {}
+        seen: set[str] = set()
+        current = _unseen(_widen([start], history), seen)
         ends.append(_End("normal", start))
         for _ in range(_MAX_ROUNDS):
             fresh: list[_Env] = []
             for end in _block(body, bound(current, UNKNOWN)):
                 if end.kind in ("normal", "continue"):
                     ends.append(_End("normal", end.env))
-                    if end.env.key() not in seen:
-                        seen.add(end.env.key())
-                        fresh.append(end.env)
+                    fresh.append(end.env)
                 elif end.kind == "break":
                     ends.append(_End("normal", end.env))
                 else:
                     ends.append(end)
-            current = fresh
+            current = _unseen(_widen(fresh, history), seen)
             if not current:
                 break
         else:
             raise Unsupported("a loop that doesn't settle")
     return _dedupe(ends)
+
+
+def _loop(stmt: _Node, env: _Env) -> list[_End]:
+    """``while (test)`` and ``for (init; test; update)``: round after round, a path leaves where
+    the test may be false and runs the body (then the update) where it may be true, until no new
+    state turns up. Known values run exactly (``i < 3`` three times); a name that keeps taking
+    new values (a counter of a long or unknown loop) is widened (``_widen``)."""
+    init, test, update, body = stmt.children
+    ends: list[_End] = []
+    starts = [env]
+    if init is not None:
+        starts = []
+        for end in _statement(init, env):
+            if end.kind == "normal":
+                starts.append(end.env)
+            else:
+                ends.append(end)
+    history: dict[str, set[str]] = {}
+    seen: set[str] = set()
+    current = _unseen(_widen(starts, history), seen)
+    for _ in range(_MAX_ROUNDS):
+        if not current:
+            break
+        inside: list[_Env] = []
+        for e in current:
+            if test is None:
+                inside.append(e)
+                continue
+            out, thrown = _eval(test, e)
+            ends += [_End("throw", t) for t in thrown]
+            for e2, v in out:
+                t = _truthy(v)
+                if t is not True:
+                    ends.append(_End("normal", e2))
+                if t is not False:
+                    inside.append(e2)
+        after: list[_Env] = []
+        for end in _block(body, inside) if inside else []:
+            if end.kind in ("normal", "continue"):
+                after.append(end.env)
+            elif end.kind == "break":
+                ends.append(_End("normal", end.env))
+            else:
+                ends.append(end)
+        if update is not None:
+            updated: list[_Env] = []
+            for e in after:
+                out, thrown = _eval(update, e)
+                ends += [_End("throw", t) for t in thrown]
+                updated += [e2 for e2, _ in out]
+            after = updated
+        current = _unseen(_widen(after, history), seen)
+    else:
+        raise Unsupported("a loop that doesn't settle")
+    return _dedupe(ends)
+
+
+def _widen(envs: list[_Env], history: dict[str, set[str]]) -> list[_Env]:
+    """The envs a loop's next round starts from, with every name that has taken more than
+    ``_WIDEN_AFTER`` values at the start of a round (``history``, kept per loop) made UNKNOWN: a
+    counter stops counting, a flag that is only ever true or false stays known. (A loop runs
+    once per path, so the values are this path's; outputs follow the names they're written
+    from.)"""
+    for e in envs:
+        for k, v in e.names.items():
+            history.setdefault(k, set()).add(repr(v))
+    widened = []
+    for e in envs:
+        wide = {k: UNKNOWN for k, v in e.names.items() if v is not UNKNOWN and len(history[k]) > _WIDEN_AFTER}
+        widened.append(_Env({**e.names, **wide}, e.outputs, e.failed, e.asked, e.reason) if wide else e)
+    return widened
+
+
+def _unseen(envs: list[_Env], seen: set[str]) -> list[_Env]:
+    """The envs whose state hasn't started a round of this loop yet (each once); they're now
+    seen."""
+    fresh = []
+    for e in envs:
+        if e.key() not in seen:
+            seen.add(e.key())
+            fresh.append(e)
+    return fresh
 
 
 def _bind(target: _Node, value: object, env: _Env) -> _Env:
