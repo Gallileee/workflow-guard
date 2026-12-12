@@ -67,6 +67,42 @@ isn't followed either (every name that sees the array becomes unknown). A write 
 None of the 35 github-script steps in the three corpora that ask the permission API writes its
 answer into an object. On the three corpora the output is the same as v0.42.0.
 
+### `while`, `for (init; test; update)` and `++` are followed
+
+A github-script step with a `while` loop, a classic `for` loop or `++`/`--` anywhere was not
+followed at all: the evaluator gave up and the step's text decided. A retry loop around the
+permission call is a common shape:
+
+```js
+let r = null
+for (let attempt = 1; attempt <= 3; attempt++) {
+  try {
+    r = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })
+    break
+  } catch (e) {
+    if (e.status === 404) break
+  }
+}
+if (!r || !['admin', 'write'].includes(r.data.permission)) core.setFailed('no')
+```
+
+Now `while (test)` and `for (init; test; update)` (each part optional) run round after round:
+a path leaves the loop where the test may be false and runs the body, then the update, where
+it may be true, until no new state turns up. `break` and `continue` work (`continue` runs the
+update). Known values run exactly, so `for (let i = 0; i < 3; i++)` runs three times. A name
+that takes more than 8 values in a loop, like the counter of a long loop or of one whose test
+isn't known, becomes unknown, which lets the loop settle; the same widening replaces the old
+limit of 8 rounds for `for...of` over an unknown list, which gave up on a loop that counts.
+
+`x++`, `x--`, `++x` and `--x` on a name or a property of an object of the script write the
+number one up or down; postfix gives the old number, prefix the new one, and `null`, `undefined`
+and booleans become numbers as in JavaScript. `<`, `<=`, `>` and `>=` compare two numbers, or
+two strings by UTF-16 code units; anything else stays unknown. `do...while`, `for...in` and
+`++` on a computed key (`o[f()]++`) still make the script unknown.
+
+In the three corpora 439 of 446 github-script steps are now followed (434 before); the output
+is the same as before.
+
 ## v0.42.0 — WG010: github-script checks in a file of the repository (2026-12-11)
 
 ### A check that `require`s a script of the repository is followed

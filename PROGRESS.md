@@ -1,5 +1,44 @@
 # Progress log
 
+## 2026-12-12: classic loops and `++` in jscript
+
+Why: a survey of the three corpora (446 github-script steps) showed which steps the evaluator
+still gives up on: 12, and 6 of them stop on a `while` or a classic `for` loop. `++` alone
+never showed up as the reason only because those loops came first. This also covers next steps
+2 (`o.n++`) and 3 (widen a counter instead of giving up after 8 rounds) of the entry below.
+
+Acceptance criteria (docs/plans/2026-12-12-classic-loops.md): `while` and `for (init; test;
+update)` followed with break/continue; `++`/`--` prefix and postfix on names and properties;
+known loops exact; long or unknown counters widened; a permission check in a retry loop
+decides as in straight-line code.
+
+Done:
+- `jscript.py`: parser `for_loop` (for...of or classic, `for...in` refused), `while`,
+  `update` nodes (a line break before `++` ends the statement); `_loop`, `_widen` (a name with
+  more than 8 values at a loop's head becomes UNKNOWN), `_unseen`; `_update` through `_assign`;
+  `_number`; `<`/`<=`/`>`/`>=` on two numbers or two strings (UTF-16 code units).
+  `for...of` over an unknown list uses the same widening; `_MAX_ROUNDS` is now 64.
+- Tests: 30 more in `test_jscript.py` (1587 in total); 3 moved out of "doesn't follow".
+- README (How it works, limits), CHANGELOG v0.43.0 section (not tagged yet), module docstring.
+
+What the corpora showed: followed steps 434 → 439 of 446; findings identical to main
+(0 diff lines on all three). None of the 5 newly followed steps changes a decision. Run time
+about the same (10.1 s vs 10.5 s for all three).
+
+Verified locally: `pytest -q -W error` 1587 passed; `ruff check`, `ruff format --check` clean;
+`release_check.py` 0 errors (v0.43.0 not tagged: expected). Mutation checks: 17 mutants, all
+killed (two survived the first round: `<=` as `<` and `for (;;)` never entering; tests added).
+Code review: 1 fixed (string comparison by code points), 3 not real (a loop runs once per path,
+so values from before it don't count; `_dedupe` already caps paths; outputs settle with the
+names they come from), 1 documented (a `let` in a loop head isn't scoped to the loop).
+
+Next steps:
+1. Tag v0.43.0 (owner's OK) once this is merged.
+2. `delete o.x` and array element writes (`a[0] = v`, `a.push(v)`), with the same sharing check.
+3. Block scope for `let`/`const` (loop heads and blocks), so an inner `i` doesn't replace an
+   outer one.
+4. The 3 "too many paths" steps (one asks the permission API, in a reusable workflow).
+
 ## 2026-12-11: writes to an object's property in jscript
 
 Why: next step 2 of the entry below. `_assign` made the whole object unknown on any member

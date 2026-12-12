@@ -142,9 +142,9 @@ def test_another_users_permission_is_not_followed():
 @pytest.mark.parametrize(
     "script",
     [
-        "while (true) { break }",
-        "for (let i = 0; i < 3; i++) {}",
         "for (const k in {a: 1}) {}",
+        "do { core.info(1) } while (false)",
+        "o[f()]++",
         "[a, b] = [1, 2]",
         "const { [k]: v } = {}",
         "function f() { return f() }\nf()",
@@ -163,7 +163,6 @@ def test_another_users_permission_is_not_followed():
         "const t = `${unclosed`",
         "/* unclosed",
         "x = /unclosed",
-        "x++",
         "const s = '\\u{zz}'",
     ],
 )
@@ -219,7 +218,8 @@ def test_pasted_expressions():
         ("// a comment\n/* another */ if (1) core.setFailed('x');;", True),
         ("if (/x/.test('x')) core.setFailed('x')", False),  # a regex: unknown
         ("if (0x10 === 16 && 1_000 === 1000 && .5 === 0.5) core.setFailed('x')", True),
-        ("const a = 1, b = 2\nif (a < b) core.setFailed('x')", False),  # < isn't followed
+        ("const a = 1, b = 2\nif (a < b) core.setFailed('x')", True),  # two numbers compare
+        ("if (1 < '2') core.setFailed('x')", False),  # a number and a string: not followed
         ("if ('a' in {a: 1} || ('x', 0)) core.setFailed('x')", False),
         ("new Error('x')\ncore.setFailed('x')", True),
         ("if (`a${1}b` === 'a1b') core.setFailed('x')", True),
@@ -1164,3 +1164,113 @@ def test_object_writes_after_the_value_changed_the_name():
     script = "let o = {}\no.x = (o = { y: 1 }, 2)\nif (o.y === 1 && o.x === undefined) core.setFailed('x')"
     r = run(script, {}, "NONE")
     assert r is not None and r.fails is True
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # A counter loop over known values runs exactly.
+        ("let n = 0\nfor (let i = 0; i < 3; i++) n++\nif (n === 3) core.setFailed('x')", True),
+        ("let n = 0\nfor (let i = 0; i < 3; i++) n++\nif (n !== 3) core.setFailed('x')", False),
+        ("let n = 0\nfor (let i = 3; i > 0; i--) { n++ }\nif (n === 3) core.setFailed('x')", True),
+        # Every part of a for is optional; break leaves it.
+        ("let i = 0\nfor (;;) { if (++i === 2) break }\nif (i === 2) core.setFailed('x')", True),
+        ("let i = 0\nfor (;;) { if (++i === 2) break }\nif (i !== 2) core.setFailed('x')", False),
+        ("let i = 0\nwhile (true) { i++\n  if (i === 2) break }\nif (i === 2) core.setFailed('x')", True),
+        ("let i = 0\nwhile (i < 2) i++\nif (i === 2) core.setFailed('x')", True),
+        # continue runs the update.
+        (
+            "let s = 0\nfor (let i = 0; i < 4; i++) {\n  if (i === 1) continue\n  s++\n}\n"
+            "if (s === 3) core.setFailed('x')",
+            True,
+        ),
+        # Postfix gives the old number, prefix the new one.
+        (
+            "let i = 5\nconst a = i++\nconst b = ++i\nif (a === 5 && b === 7 && i === 7) core.setFailed(1)",
+            True,
+        ),
+        ("let i = 1\nif (i-- === 1 && --i === -1) core.setFailed('x')", True),
+        # A line break before ++ ends the statement: it's a prefix of the next one.
+        ("let x = 1\nlet y = 1\nx\n++y\nif (x === 1 && y === 2) core.setFailed('x')", True),
+        # A property of an object of the script.
+        ("const o = { n: 0 }\no.n++\no['n']++\nif (o.n === 2) core.setFailed('x')", True),
+        ("const o = { n: 0 }\nconst k = 'n'\n++o[k]\nif (o.n === 1) core.setFailed('x')", True),
+        # JavaScript's numbers: null is 0, undefined is NaN (never equal to itself).
+        ("let x = null\nx++\nif (x === 1) core.setFailed('x')", True),
+        ("const o = {}\no.n++\nif (o.n === o.n) core.setFailed('x')", False),
+        ("let x = true\nx++\nif (x === 2) core.setFailed('x')", True),
+        # A string's number isn't followed.
+        ("let x = '1'\nx++\nif (x === 2) core.setFailed('x')", False),
+        # Comparisons of numbers and of strings.
+        ("if (2 < 10 && 'a' < 'b' && !(3 <= 2) && 3 <= 3 && 3 >= 3 && 4 > 1) core.setFailed('x')", True),
+        ("if (context.actor < 'm') core.setFailed('x')", False),
+        # An unknown test: the loop runs until no new state turns up.
+        (
+            "let done = false\nlet tries = 0\nwhile (!done) {\n  tries++\n"
+            "  if (context.payload.comment.body === 'go') done = true\n}\nif (done) core.setFailed('x')",
+            True,
+        ),
+        # A long counter is widened, not given up on.
+        ("let i = 0\nwhile (i < 1000) i++\ncore.setFailed('x')", True),
+        ("let i = 0\nwhile (i < 1000) i++\nif (i === 1000) core.setFailed('x')", False),
+        # ... and so is a counter in a loop over an unknown list.
+        ("let n = 0\nfor (const l of context.payload.issue.labels) n++\ncore.setFailed('x')", True),
+        (
+            "let n = 0\nfor (const l of context.payload.issue.labels) { n = n + 1 }\n"
+            "if (n === 0) core.setFailed('x')",
+            False,
+        ),
+    ],
+)
+def test_classic_loops_and_counters(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
+
+
+def test_a_name_the_loop_doesnt_change_stays_known():
+    # Ten paths give `level` ten values before the loop; the loop never touches it.
+    chain = "".join(f"if (context.payload.comment.body === 'v{n}') level = 'v{n}'\n" for n in range(10))
+    script = (
+        "let level = 'none'\n" + chain + "let i = 0\nwhile (i < 20) i++\n"
+        "if (level !== 'v1') core.setFailed('x')"
+    )
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is False  # v1 gets through
+    # Every value it can have fails: known, not widened to "anything".
+    r = run(script.replace("level !== 'v1'", "level !== 'admin'"), {}, "NONE")
+    assert r is not None and r.fails is True
+
+
+def test_a_counter_written_to_an_output_settles():
+    r = run("for (let i = 0; i < 100; i++) core.setOutput('n', i)\ncore.setFailed('x')", {}, "NONE")
+    assert r is not None and r.fails is True
+
+
+def test_strings_compare_by_utf16_code_units():
+    # U+FF01 is above the surrogates JavaScript stores an emoji as.
+    r = run("if ('\\uFF01' < '\\u{1F600}') core.setFailed('x')", {}, "NONE")
+    assert r is not None and r.fails is False
+
+
+def test_a_loop_with_too_many_states_is_given_up_on():
+    body = "".join(f"if (context.payload.comment.body === '{c}') {c}++\n" for c in "abcd")
+    script = "let a = 0, b = 0, c = 0, d = 0\nwhile (context.payload.issue.locked) {\n" + body + "}"
+    assert run(script, {}, "NONE") is None
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # A retry loop around the permission call: a no still fails the step.
+        "let r = null\nfor (let attempt = 1; attempt <= 3; attempt++) {\n  try {\n"
+        f"    r = await {PERMISSION}\n    break\n  }} catch (e) {{\n    if (e.status === 404) break\n"
+        "    core.info(`retry ${attempt}`)\n  }\n}\n"
+        "if (!r || !['admin', 'write'].includes(r.data.permission)) core.setFailed('no')",
+        "let level = 'none'\nlet i = 0\nwhile (i++ < 3) {\n  try {\n"
+        f"    level = (await {PERMISSION}).data.permission\n    break\n  }} catch {{}}\n}}\n"
+        "if (level !== 'admin') core.setFailed('no')",
+    ],
+)
+def test_permission_check_in_a_classic_loop(script):
+    r = run(script, {}, "NONE")
+    assert r is not None and (r.fails, r.asked) == (True, True)
