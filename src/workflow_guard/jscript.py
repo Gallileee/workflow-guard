@@ -41,7 +41,9 @@ per element of a known list (a string, a Map's entries, a Set), and round after 
 unknown one until no new state turns up; ``while (test)`` and ``for (init; test; update)``
 run round after round while the test may be true (see ``_loop``). A name that keeps taking new
 values in a loop (a counter) becomes unknown after 8 (see ``_widen``); ``break`` and
-``continue`` work in every loop. ``x++``, ``--o.n`` and the other forms write the number one up
+``continue`` work in every loop. ``const``/``let`` in a block (``{ }``, a branch, a loop
+body, ``try``/``catch``/``finally``) or a loop's head, and the ``catch`` name, are that
+block's own (see ``_scoped``); ``var`` and function statements are the function's. ``x++``, ``--o.n`` and the other forms write the number one up
 or down; ``<``, ``>``, ``<=`` and ``>=`` compare two numbers or two strings.
 ``do...while``, ``for...in``, ``switch``, classes, recursion past 8 calls, patterns on the left
 of an assignment and a default that may throw or change something make the script unknown.
