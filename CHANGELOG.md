@@ -37,7 +37,10 @@ function, and a plain assignment inside a block still changes the outer name. An
 hidden by an inner name is still seen by a write through another name for it, so sharing
 stays as exact as in v0.43.0.
 
-Still not modelled: a function sees the names where it is called, not where it was written.
+Functions still run with the names of the place they're called from. A function written
+outside a block and called inside it while the block hides a name the function uses would see
+the block's name, so such a script isn't followed (the step's text decides) instead of being
+decided wrong.
 
 On the three corpora the output is the same as v0.43.0.
 

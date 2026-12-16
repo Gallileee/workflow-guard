@@ -1375,3 +1375,27 @@ def test_an_outer_object_written_after_a_block_stays_exact():
 def test_permission_checks_with_an_inner_name_of_the_same_spelling(script):
     r = run(script, {}, "NONE")
     assert r is not None and (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # A function written outside the block would write (or read) the block's own name:
+        # functions run with the caller's names, so this isn't followed rather than decided wrong.
+        "let ok = false\nfunction allow() { ok = true }\n"
+        "{ const ok = 1\n  allow() }\nif (!ok) core.setFailed('x')",
+        "const level = 'admin'\nconst ok = () => level === 'admin'\n"
+        "{ const level = 'read'\n  if (!ok()) core.setFailed('x') }",
+    ],
+)
+def test_a_function_called_where_a_block_hides_a_name_it_uses_is_not_followed(script):
+    assert run(script, {}, "NONE") is None
+
+
+def test_a_function_written_inside_the_block_sees_its_names():
+    script = (
+        "let ok = false\n{ let ok = false\n  const allow = () => { ok = true }\n  allow()\n"
+        "  if (ok) core.setFailed('x') }\nif (ok) core.info('no')"
+    )
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is True

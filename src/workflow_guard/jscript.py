@@ -43,8 +43,10 @@ run round after round while the test may be true (see ``_loop``). A name that ke
 values in a loop (a counter) becomes unknown after 8 (see ``_widen``); ``break`` and
 ``continue`` work in every loop. ``const``/``let`` in a block (``{ }``, a branch, a loop
 body, ``try``/``catch``/``finally``) or a loop's head, and the ``catch`` name, are that
-block's own (see ``_scoped``); ``var`` and function statements are the function's. ``x++``, ``--o.n`` and the other forms write the number one up
-or down; ``<``, ``>``, ``<=`` and ``>=`` compare two numbers or two strings.
+block's own (see ``_scoped``); ``var`` and function statements are the function's. A function
+called where a block hides a name it uses makes the script unknown (functions run with the
+caller's names). ``x++``, ``--o.n`` and the other forms write the number one up or down;
+``<``, ``>``, ``<=`` and ``>=`` compare two numbers or two strings.
 ``do...while``, ``for...in``, ``switch``, classes, recursion past 8 calls, patterns on the left
 of an assignment and a default that may throw or change something make the script unknown.
 
@@ -892,6 +894,7 @@ class _Fn:
         self.params, self.body, self.block, self.is_async = params, body, block, is_async
         self.scope: dict[str, object] | None = None  # a required file's top-level names
         self.home: str | None = None  # that file's folder (for a require inside the function)
+        self.hidden: dict[str, object] = {}  # outer names blocks hid where it was written (_scoped)
 
     def __repr__(self) -> str:
         return f"<function {id(self)}>"
@@ -1243,7 +1246,7 @@ def _eval(node: _Node, env: _Env) -> Values:
     if kind == "spread":
         return _eval(node.children[0], env)
     if kind == "function":
-        return [(env, _Fn(*node.children))], []
+        return [(env, _written(_Fn(*node.children), env))], []
     raise Unsupported(kind)
 
 
@@ -1643,6 +1646,30 @@ def _locals(body: object, params: _Node) -> set[str]:
     return names
 
 
+_ABSENT = object()
+
+
+def _written(fn: _Fn, env: _Env) -> _Fn:
+    """``fn`` with the outer names that blocks hide where it is written (see ``_scoped``)."""
+    fn.hidden = {k: v for k, v in env.names.items() if k.startswith("\x04")}
+    return fn
+
+
+def _mentions(body: object) -> set[str]:
+    """Every name a function's body (or anything inside it) mentions."""
+    names: set[str] = set()
+    todo = [body]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (list, tuple)):
+            todo += node
+        elif isinstance(node, _Node):
+            if node.kind == "name":
+                names.add(str(node.value))
+            todo += [node.value, *node.children]
+    return names
+
+
 def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
     """Calls ``fn``: its body runs with the parameters bound; afterwards the caller's names are
     back, but changes to names the function doesn't declare stay (they're the caller's)."""
@@ -1652,6 +1679,15 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
     _HOME.append(fn.home if fn.home is not None else _HOME[-1])
     try:
         local = _locals(fn.body, fn.params) | set(fn.scope or ())
+        # Functions run with the caller's names. Inside a block that hides an outer name the
+        # function was written outside of, it would see (and write) the block's own one instead.
+        newer = {
+            k.split(":", 1)[1]
+            for k, v in env.names.items()
+            if k.startswith("\x04") and fn.hidden.get(k, _ABSENT) is not v
+        }
+        if (newer - local) & _mentions(fn.body):
+            raise Unsupported("a function called where a block hides a name it uses")
         # The caller's names the function hides stay in the env under a name of their own
         # (still seen by a write, `_alone`), and come back from there.
         hidden = {_hidden(k): env.names[k] for k in local if k in env.names}
@@ -2132,7 +2168,7 @@ def _block(body: list[_Node], envs: list[_Env]) -> list[_End]:
     current = envs
     for stmt in body:
         if stmt.kind == "fundecl":
-            current = [e.with_name(str(stmt.value), _Fn(*stmt.children)) for e in current]
+            current = [e.with_name(str(stmt.value), _written(_Fn(*stmt.children), e)) for e in current]
     for stmt in body:
         nxt: list[_Env] = []
         for env in current:
