@@ -16,16 +16,21 @@ Done:
   `_declared` (a block's own const/let), `_body`, `_scoped` (outer values wait under a hidden
   name, as `_invoke` does for a function's locals, so `_alone`/`_put` still see them), `_hide`,
   `_reveal`; used for `{ }`, branches, loop bodies and heads, try/catch/finally, the catch name.
-- Tests: 27 more in `test_jscript.py` (1614 in total); 19 of them fail on main.
+- Tests: 30 more in `test_jscript.py` (1617 in total); 19 of them fail on main.
 - README (How it works, limits), CHANGELOG v0.44.0 (and the v0.43.0 heading dated 2026-12-12),
   version 0.44.0, module docstring.
 
 What the corpora showed: findings identical to main on all three (476/171/1030 lines, 0 diff).
 
-Verified locally: `pytest -q -W error` 1614 passed; `ruff check`, `ruff format --check` clean;
+Verified locally: `pytest -q -W error` 1617 passed; `ruff check`, `ruff format --check` clean;
 `release_check.py` 0 errors (v0.44.0 not tagged: expected). Mutation checks: 13 mutants, all
 killed (one survived at first: leaving the outer value visible before the inner declaration;
-test added for JavaScript's temporal dead zone).
+test added for JavaScript's temporal dead zone). Code review (medium): 1 important fixed (a
+function written outside a block and called inside it wrote the block's name, so the outer
+write was lost and the step looked as if it always failed; such a call now makes the script
+unknown, `_written`/`_mentions`), the matching read case fixed by the same guard, 1 nit
+(docstring line length) fixed. Incident: a `git checkout --` meant to undo one mutant also
+undid the uncommitted implementation; re-applied from the patch script.
 
 Next steps:
 1. Tag v0.44.0 (owner's OK) once this is merged.
