@@ -4,7 +4,47 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.43.0 — WG010: promises kept by an assignment in github-script checks
+## v0.44.0 — WG010: `let`, `const` and `catch` names belong to their block in github-script checks
+
+### A name declared inside a block no longer changes the one outside
+
+The evaluator of github-script checks treated every `const` and `let` as if it were a `var`
+of the whole script: a name declared inside a block (`{ }`, an `if` branch, a loop body,
+`try`/`catch`/`finally`) or in a loop's head replaced the outer name of the same spelling for
+the rest of the script, and the `e` of `catch (e)` outlived its handler. A check like this one
+looked as if a stranger could get through:
+
+```js
+let ok = false
+const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })
+if (data.permission === 'admin') ok = true
+for (const ok of [true]) core.info(`${ok}`)
+if (!ok) core.setFailed('no')
+```
+
+The loop's own `ok` leaked out, so the last line saw `true` and the step was reported as
+passing for a stranger, though it fails for every non-admin. The reverse, an inner
+`let allowed = false` hiding a check's real answer, could make a check look stricter than it
+is.
+
+Now `const`/`let` declared directly in a block are that block's own: the outer name is out of
+the way while the block runs (before its declaration the inner name isn't the outer one, as in
+JavaScript, which throws there) and comes back however the block ends: falling through,
+`break`, `continue`, `return` or a throw caught outside. A name declared only inside a block is
+gone after it. `for (let i ...)` and `for (const x of ...)` scope their names to the loop, and
+`catch (e)` scopes `e` to the handler. `var` and function statements still belong to the whole
+function, and a plain assignment inside a block still changes the outer name. An outer object
+hidden by an inner name is still seen by a write through another name for it, so sharing
+stays as exact as in v0.43.0.
+
+Functions still run with the names of the place they're called from. A function written
+outside a block and called inside it while the block hides a name the function uses would see
+the block's name, so such a script isn't followed (the step's text decides) instead of being
+decided wrong.
+
+On the three corpora the output is the same as v0.43.0.
+
+## v0.43.0 — WG010: promises kept by an assignment in github-script checks (2026-12-12)
 
 ### A promise assigned to a name is followed like one declared with it
 

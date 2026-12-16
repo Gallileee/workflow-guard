@@ -41,8 +41,12 @@ per element of a known list (a string, a Map's entries, a Set), and round after 
 unknown one until no new state turns up; ``while (test)`` and ``for (init; test; update)``
 run round after round while the test may be true (see ``_loop``). A name that keeps taking new
 values in a loop (a counter) becomes unknown after 8 (see ``_widen``); ``break`` and
-``continue`` work in every loop. ``x++``, ``--o.n`` and the other forms write the number one up
-or down; ``<``, ``>``, ``<=`` and ``>=`` compare two numbers or two strings.
+``continue`` work in every loop. ``const``/``let`` in a block (``{ }``, a branch, a loop
+body, ``try``/``catch``/``finally``) or a loop's head, and the ``catch`` name, are that
+block's own (see ``_scoped``); ``var`` and function statements are the function's. A function
+called where a block hides a name it uses makes the script unknown (functions run with the
+caller's names). ``x++``, ``--o.n`` and the other forms write the number one up or down;
+``<``, ``>``, ``<=`` and ``>=`` compare two numbers or two strings.
 ``do...while``, ``for...in``, ``switch``, classes, recursion past 8 calls, patterns on the left
 of an assignment and a default that may throw or change something make the script unknown.
 
@@ -435,10 +439,10 @@ class _Parser:
             word = tok.value
             if word in ("const", "let", "var"):
                 self.i += 1
-                decls = [self.declarator()]
+                decls = [self.declarator(word)]
                 while self.is_op(","):
                     self.i += 1
-                    decls.append(self.declarator())
+                    decls.append(self.declarator(word))
                 self.end()
                 return _Node("block", decls)
             if word == "if":
@@ -513,23 +517,23 @@ class _Parser:
         self.take("(")
         start = self.i
         if self.is_name("const", "let", "var"):
-            self.i += 1
+            word = str(self.take().value)
             target = self.binding()
             if self.is_name("of"):
                 self.i += 1
                 iterable = self.expression()
                 self.take(")")
-                return _Node("forof", target, (iterable, self.body()))
+                return _Node("forof", target, (iterable, self.body(), word))
             if self.is_name("in"):
                 raise Unsupported("for...in")
             self.i = start
         init = None
         if self.is_name("const", "let", "var"):
-            self.i += 1
-            decls = [self.declarator()]
+            word = str(self.take().value)
+            decls = [self.declarator(word)]
             while self.is_op(","):
                 self.i += 1
-                decls.append(self.declarator())
+                decls.append(self.declarator(word))
             init = _Node("block", decls)
         elif not self.is_op(";"):
             init = _Node("expr", self.expression())
@@ -611,9 +615,10 @@ class _Parser:
             return _Node("function", None, (params, self.block(), True, is_async))
         return _Node("function", None, (params, self.assignment(), False, is_async))
 
-    def declarator(self) -> _Node:
+    def declarator(self, word: str) -> _Node:
+        """A ``declare`` node: the value (or None) and (target, ``const``/``let``/``var``)."""
         target = self.binding()
-        return _Node("declare", self.default(), (target,))
+        return _Node("declare", self.default(), (target, word))
 
     def pattern(self) -> _Node:
         """``{ a, b: c, d: { e } = {}, 'f-g': h, ...rest }``: (key, target, default) triples
@@ -889,6 +894,7 @@ class _Fn:
         self.params, self.body, self.block, self.is_async = params, body, block, is_async
         self.scope: dict[str, object] | None = None  # a required file's top-level names
         self.home: str | None = None  # that file's folder (for a require inside the function)
+        self.hidden: dict[str, object] = {}  # outer names blocks hid where it was written (_scoped)
 
     def __repr__(self) -> str:
         return f"<function {id(self)}>"
@@ -921,6 +927,7 @@ def _unwrap(values: list[tuple[_Env, object]]) -> tuple[list[tuple[_Env, object]
 
 
 _DEPTH: list[int] = [0]  # how many calls deep (one run at a time)
+_SCOPES: list[int] = [0]  # how many blocks with names of their own deep
 _MAX_DEPTH = 8
 _MAX_ROUNDS = 64  # rounds of one loop before it's given up on
 _WIDEN_AFTER = 8  # values a name takes at a loop's start before it's widened to UNKNOWN
@@ -1239,7 +1246,7 @@ def _eval(node: _Node, env: _Env) -> Values:
     if kind == "spread":
         return _eval(node.children[0], env)
     if kind == "function":
-        return [(env, _Fn(*node.children))], []
+        return [(env, _written(_Fn(*node.children), env))], []
     raise Unsupported(kind)
 
 
@@ -1639,6 +1646,30 @@ def _locals(body: object, params: _Node) -> set[str]:
     return names
 
 
+_ABSENT = object()
+
+
+def _written(fn: _Fn, env: _Env) -> _Fn:
+    """``fn`` with the outer names that blocks hide where it is written (see ``_scoped``)."""
+    fn.hidden = {k: v for k, v in env.names.items() if k.startswith("\x04")}
+    return fn
+
+
+def _mentions(body: object) -> set[str]:
+    """Every name a function's body (or anything inside it) mentions."""
+    names: set[str] = set()
+    todo = [body]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (list, tuple)):
+            todo += node
+        elif isinstance(node, _Node):
+            if node.kind == "name":
+                names.add(str(node.value))
+            todo += [node.value, *node.children]
+    return names
+
+
 def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
     """Calls ``fn``: its body runs with the parameters bound; afterwards the caller's names are
     back, but changes to names the function doesn't declare stay (they're the caller's)."""
@@ -1648,6 +1679,15 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
     _HOME.append(fn.home if fn.home is not None else _HOME[-1])
     try:
         local = _locals(fn.body, fn.params) | set(fn.scope or ())
+        # Functions run with the caller's names. Inside a block that hides an outer name the
+        # function was written outside of, it would see (and write) the block's own one instead.
+        newer = {
+            k.split(":", 1)[1]
+            for k, v in env.names.items()
+            if k.startswith("\x04") and fn.hidden.get(k, _ABSENT) is not v
+        }
+        if (newer - local) & _mentions(fn.body):
+            raise Unsupported("a function called where a block hides a name it uses")
         # The caller's names the function hides stay in the env under a name of their own
         # (still seen by a write, `_alone`), and come back from there.
         hidden = {_hidden(k): env.names[k] for k in local if k in env.names}
@@ -2128,7 +2168,7 @@ def _block(body: list[_Node], envs: list[_Env]) -> list[_End]:
     current = envs
     for stmt in body:
         if stmt.kind == "fundecl":
-            current = [e.with_name(str(stmt.value), _Fn(*stmt.children)) for e in current]
+            current = [e.with_name(str(stmt.value), _written(_Fn(*stmt.children), e)) for e in current]
     for stmt in body:
         nxt: list[_Env] = []
         for env in current:
@@ -2143,6 +2183,52 @@ def _block(body: list[_Node], envs: list[_Env]) -> list[_End]:
     return _dedupe(ends + [_End("normal", e) for e in current])
 
 
+def _declared(body: list[_Node]) -> set[str]:
+    """The names a block declares with ``const``/``let`` itself (not the ones of blocks or
+    functions inside it): they are the block's own (``var`` and function statements aren't)."""
+    names: set[str] = set()
+    for stmt in body:
+        if stmt.kind != "block":
+            continue
+        for decl in stmt.value:  # type: ignore[union-attr]
+            if decl.kind == "declare" and decl.children[1] != "var":
+                names.update(_names(decl.children[0]))
+    return names
+
+
+def _body(body: list[_Node], envs: list[_Env]) -> list[_End]:
+    """Runs a block (``{ }``, a branch, a loop body, ``try``/``finally``) with its own names."""
+    return _scoped(_declared(body), envs, lambda inner: _block(body, inner))
+
+
+def _scoped(names: set[str], envs: list[_Env], run: Callable[[list[_Env]], list[_End]]) -> list[_End]:
+    """``run`` with ``names`` its own: the outer values wait in the env under a name of their
+    own (still seen by a write, ``_alone``) and come back however ``run`` ends; a name that had
+    no outer value is gone afterwards."""
+    if not names:
+        return run(envs)
+    _SCOPES[0] += 1
+    slots = {n: f"\x04{_SCOPES[0]}:{n}" for n in names}
+    try:
+        ends = run([_hide(e, slots) for e in envs])
+    finally:
+        _SCOPES[0] -= 1
+    return _dedupe([_End(end.kind, _reveal(end.env, slots), end.value) for end in ends])
+
+
+def _hide(env: _Env, slots: dict[str, str]) -> _Env:
+    names = {k: v for k, v in env.names.items() if k not in slots}
+    names.update({slot: env.names[n] for n, slot in slots.items() if n in env.names})
+    return _Env(names, env.outputs, env.failed, env.asked, env.reason)
+
+
+def _reveal(env: _Env, slots: dict[str, str]) -> _Env:
+    hidden = set(slots.values())
+    names = {k: v for k, v in env.names.items() if k not in slots and k not in hidden}
+    names.update({n: env.names[slot] for n, slot in slots.items() if slot in env.names})
+    return _Env(names, env.outputs, env.failed, env.asked, env.reason)
+
+
 def _statement(stmt: _Node, env: _Env) -> list[_End]:
     if stmt.kind == "expr":
         ends = _exit(stmt.value, env)  # type: ignore[arg-type]
@@ -2154,20 +2240,24 @@ def _statement(stmt: _Node, env: _Env) -> list[_End]:
 def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
     kind = stmt.kind
     if kind == "block":
-        return _block(stmt.value, [env])  # type: ignore[arg-type]
+        return _body(stmt.value, [env])  # type: ignore[arg-type]
     if kind == "fundecl":
         return [_End("normal", env)]  # bound when its block started
     if kind in ("break", "continue"):
         return [_End(kind, env)]
     if kind == "forof":
-        return _for_of(stmt, env)
+        word = stmt.children[2]
+        own = set() if word == "var" else set(_names(stmt.value))  # type: ignore[arg-type]
+        return _scoped(own, [env], lambda envs: _for_of(stmt, envs[0]))
     if kind == "loop":
-        return _loop(stmt, env)
+        init = stmt.children[0]
+        own = _declared([init]) if init is not None and init.kind == "block" else set()
+        return _scoped(own, [env], lambda envs: _loop(stmt, envs[0]))
     if kind == "expr":
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
         return [_End("normal", e) for e, _ in out] + [_End("throw", e) for e in thrown]
     if kind == "declare":
-        (target,) = stmt.children
+        target = stmt.children[0]
         if stmt.value is None:
             return [_End("normal", _bind(target, UNDEFINED, env))]
         if target.kind == "name" and _kept(stmt.value, env):  # type: ignore[arg-type]
@@ -2188,9 +2278,9 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         for e, cond in out:
             test = _truthy(cond)
             if test is not False:
-                ends += _block(then, [e])
+                ends += _body(then, [e])
             if test is not True:
-                ends += _block(otherwise, [e])
+                ends += _body(otherwise, [e])
         return ends
     if kind == "return":
         if stmt.value is None:
@@ -2202,21 +2292,26 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         return [_End("throw", e.throwing(v)) for e, v in out] + [_End("throw", e) for e in thrown]
     if kind == "try":
         name, (attempt, handler, final) = stmt.value, stmt.children
-        ends = _block(attempt, [env])
+        ends = _body(attempt, [env])
         if handler is not None:
             caught = [end.env for end in ends if end.kind == "throw"]
             ends = [end for end in ends if end.kind != "throw"]
-            start: list[_Env] = []
+            own = _declared(handler) | ({str(name)} if name else set())
             for e in caught:
                 e, reason = e.caught()
-                start.append(e.with_name(str(name), reason) if name else e)
-            if start:
-                ends += _block(handler, start)
+                # the catch name is the handler's, like its own const/let
+                ends += _scoped(
+                    own,
+                    [e],
+                    lambda envs, r=reason: _block(
+                        handler, [envs[0].with_name(str(name), r) if name else envs[0]]
+                    ),
+                )
         if final is not None:
             finished: list[_End] = []
             for end in ends:
                 env_in, reason = end.env.caught()
-                after = _block(final, [env_in])
+                after = _body(final, [env_in])
                 for f in after:
                     # finally falls through: the earlier end stands (a throw with what it threw),
                     # with the new state
@@ -2233,7 +2328,7 @@ def _for_of(stmt: _Node, env: _Env) -> list[_End]:
     """``for (const x of items)``: once per element of a known list; otherwise round after
     round with ``x`` unknown until no new state turns up (the loop may end before any round)."""
     target = stmt.value
-    iterable, body = stmt.children
+    iterable, body, _ = stmt.children
     out, thrown = _eval(iterable, env)
     ends = [_End("throw", e) for e in thrown]
 
@@ -2256,7 +2351,7 @@ def _for_of(stmt: _Node, env: _Env) -> list[_End]:
             current = [start]
             for item in items:
                 again: list[_Env] = []
-                for end in _block(body, bound(current, item)):
+                for end in _body(body, bound(current, item)):
                     if end.kind in ("normal", "continue"):
                         again.append(end.env)
                     elif end.kind == "break":
@@ -2272,7 +2367,7 @@ def _for_of(stmt: _Node, env: _Env) -> list[_End]:
         ends.append(_End("normal", start))
         for _ in range(_MAX_ROUNDS):
             fresh: list[_Env] = []
-            for end in _block(body, bound(current, UNKNOWN)):
+            for end in _body(body, bound(current, UNKNOWN)):
                 if end.kind in ("normal", "continue"):
                     ends.append(_End("normal", end.env))
                     fresh.append(end.env)
@@ -2323,7 +2418,7 @@ def _loop(stmt: _Node, env: _Env) -> list[_End]:
                 if t is not False:
                     inside.append(e2)
         after: list[_Env] = []
-        for end in _block(body, inside) if inside else []:
+        for end in _body(body, inside) if inside else []:
             if end.kind in ("normal", "continue"):
                 after.append(end.env)
             elif end.kind == "break":

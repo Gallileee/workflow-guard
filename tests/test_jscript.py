@@ -1274,3 +1274,128 @@ def test_a_loop_with_too_many_states_is_given_up_on():
 def test_permission_check_in_a_classic_loop(script):
     r = run(script, {}, "NONE")
     assert r is not None and (r.fails, r.asked) == (True, True)
+
+
+BODY = "context.payload.comment.body === 'go'"
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # An inner const/let hides the outer name only inside its block.
+        (f"let ok = false\nif ({BODY}) {{ const ok = true }}\nif (!ok) core.setFailed('x')", True),
+        (f"let ok = false\nif ({BODY}) {{ let ok = true; ok = 1 }}\nif (!ok) core.setFailed('x')", True),
+        ("let ok = false\n{ const ok = true }\nif (!ok) core.setFailed('x')", True),
+        (f"let ok = false\nif ({BODY}) {{}} else {{ let ok = true }}\nif (!ok) core.setFailed('x')", True),
+        # Inside the block the inner name is the one read.
+        ("let ok = false\n{ const ok = true\n  if (ok) core.setFailed('x') }", True),
+        # Before its declaration the inner name isn't the outer one: JavaScript throws there.
+        ("let ok = false\ntry {\n  { if (!ok) core.setFailed('x')\n    const ok = 1 }\n} catch {}", False),
+        # An assignment (no declaration) still changes the outer name.
+        (f"let ok = false\nif ({BODY}) {{ ok = true }}\nif (!ok) core.setFailed('x')", False),
+        # A name declared only in a block is gone after it: unknown, both ways.
+        ("{ const ok = true }\nif (!ok) core.setFailed('x')", False),
+        ("{ const ok = true }\nif (ok) core.setFailed('x')", False),
+        # Loop bodies, each way out of them.
+        ("let n = 0\nfor (const l of ['a', 'b']) { const n = 5 }\nif (n === 0) core.setFailed('x')", True),
+        ("let n = 0\nwhile (true) { let n = 5\n  break }\nif (n === 0) core.setFailed('x')", True),
+        (
+            "let n = 0\nfor (let i = 0; i < 2; i++) { const n = 5\n  if (i === 0) continue }\n"
+            "if (n === 0) core.setFailed('x')",
+            True,
+        ),
+        # Loop heads: let/const are the loop's, var isn't.
+        ("let i = 'outer'\nfor (let i = 0; i < 3; i++) {}\nif (i === 'outer') core.setFailed('x')", True),
+        ("let x = 'outer'\nfor (const x of [1, 2]) {}\nif (x === 'outer') core.setFailed('x')", True),
+        ("var i = 'outer'\nfor (var i = 0; i < 3; i++) {}\nif (i === 3) core.setFailed('x')", True),
+        ("var v = 1\n{ var v = 2 }\nif (v === 2) core.setFailed('x')", True),
+        # try, catch, finally, and a throw caught outside the block.
+        ("let ok = false\ntry { const ok = true } catch {}\nif (!ok) core.setFailed('x')", True),
+        ("let ok = false\ntry { null.x } catch { const ok = true }\nif (!ok) core.setFailed('x')", True),
+        ("let ok = false\ntry {} finally { const ok = true }\nif (!ok) core.setFailed('x')", True),
+        (
+            "let ok = false\ntry { { const ok = true\n  throw new Error('x') } } catch {}\n"
+            "if (!ok) core.setFailed('x')",
+            True,
+        ),
+        # The catch name is the handler's.
+        ("let e = 'outer'\ntry { null.x } catch (e) {}\nif (e === 'outer') core.setFailed('x')", True),
+        # A return from inside a block in a function: the caller's name stays.
+        (
+            "let ok = false\nfunction f() { if (true) { const ok = true\n  return ok } }\n"
+            "if (f() === true && !ok) core.setFailed('x')",
+            True,
+        ),
+        # Nested blocks restore one level at a time.
+        (
+            "let a = 1\n{ let a = 2\n  { let a = 3 }\n"
+            "  if (a !== 2) core.info('no')\n  else core.setOutput('in', a) }\n"
+            "if (a === 1) core.setFailed('x')",
+            True,
+        ),
+    ],
+)
+def test_block_scope(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
+
+
+def test_a_hidden_outer_object_still_sees_writes_through_another_name():
+    # `b` reaches the outer `o` while an inner `o` hides it: the write must still reach `o`.
+    script = (
+        "const o = { ok: false }\nconst b = o\n{ const o = {}\n  b.ok = true }\n"
+        "if (!o.ok) core.setFailed('x')"
+    )
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is False
+
+
+def test_an_outer_object_written_after_a_block_stays_exact():
+    script = (
+        "const o = { ok: false }\n{ const o = { ok: true } }\no.ok = 1\nif (o.ok === 1) core.setFailed('x')"
+    )
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is True
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # A check whose real answer is hidden by an inner name of the same spelling: a no fails.
+        f"let allowed = false\ntry {{\n  const {{ data }} = await {PERMISSION}\n"
+        "  allowed = ['admin', 'write'].includes(data.permission)\n"
+        "  if (allowed) { const allowed = 'logged'\n"
+        "    core.info(allowed) }\n} catch {}\nif (!allowed) core.setFailed('no')",
+        # The shadowing example from the plan: the inner `ok` doesn't let a stranger through.
+        f"let ok = false\nconst {{ data }} = await {PERMISSION}\n"
+        "if (data.permission === 'admin') ok = true\nfor (const ok of [true]) core.info(`${ok}`)\n"
+        "if (!ok) core.setFailed('no')",
+    ],
+)
+def test_permission_checks_with_an_inner_name_of_the_same_spelling(script):
+    r = run(script, {}, "NONE")
+    assert r is not None and (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # A function written outside the block would write (or read) the block's own name:
+        # functions run with the caller's names, so this isn't followed rather than decided wrong.
+        "let ok = false\nfunction allow() { ok = true }\n"
+        "{ const ok = 1\n  allow() }\nif (!ok) core.setFailed('x')",
+        "const level = 'admin'\nconst ok = () => level === 'admin'\n"
+        "{ const level = 'read'\n  if (!ok()) core.setFailed('x') }",
+    ],
+)
+def test_a_function_called_where_a_block_hides_a_name_it_uses_is_not_followed(script):
+    assert run(script, {}, "NONE") is None
+
+
+def test_a_function_written_inside_the_block_sees_its_names():
+    script = (
+        "let ok = false\n{ let ok = false\n  const allow = () => { ok = true }\n  allow()\n"
+        "  if (ok) core.setFailed('x') }\nif (ok) core.info('no')"
+    )
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is True

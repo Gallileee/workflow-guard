@@ -1,5 +1,44 @@
 # Progress log
 
+## 2026-12-16: block scope for `let`/`const` in jscript
+
+Why: next step 3 of the entry below. Every `const`/`let` acted like a `var` of the whole script:
+a name declared in a block or a loop head replaced the outer one of the same spelling, and
+`catch (e)` leaked `e`. `let ok = false; ...; for (const ok of [true]) {...}; if (!ok)
+core.setFailed(...)` looked as if a stranger got through (a finding that isn't there).
+
+Acceptance criteria (docs/plans/2026-12-16-block-scope.md): inner `const`/`let` don't change
+the outer name on any way out of a block; block-only names are gone after it; loop heads and
+the catch name are scoped; `var` and plain assignments unchanged; sharing stays exact.
+
+Done:
+- `jscript.py`: the parser keeps the declaring word on `declare` and `forof` nodes;
+  `_declared` (a block's own const/let), `_body`, `_scoped` (outer values wait under a hidden
+  name, as `_invoke` does for a function's locals, so `_alone`/`_put` still see them), `_hide`,
+  `_reveal`; used for `{ }`, branches, loop bodies and heads, try/catch/finally, the catch name.
+- Tests: 30 more in `test_jscript.py` (1617 in total); 19 of them fail on main.
+- README (How it works, limits), CHANGELOG v0.44.0 (and the v0.43.0 heading dated 2026-12-12),
+  version 0.44.0, module docstring.
+
+What the corpora showed: findings identical to main on all three (476/171/1030 lines, 0 diff).
+
+Verified locally: `pytest -q -W error` 1617 passed; `ruff check`, `ruff format --check` clean;
+`release_check.py` 0 errors (v0.44.0 not tagged: expected). Mutation checks: 13 mutants, all
+killed (one survived at first: leaving the outer value visible before the inner declaration;
+test added for JavaScript's temporal dead zone). Code review (medium): 1 important fixed (a
+function written outside a block and called inside it wrote the block's name, so the outer
+write was lost and the step looked as if it always failed; such a call now makes the script
+unknown, `_written`/`_mentions`), the matching read case fixed by the same guard, 1 nit
+(docstring line length) fixed. Incident: a `git checkout --` meant to undo one mutant also
+undid the uncommitted implementation; re-applied from the patch script.
+
+Next steps:
+1. Tag v0.44.0 (owner's OK) once this is merged.
+2. `delete o.x` and array element writes (`a[0] = v`, `a.push(v)`), with the same sharing check.
+3. Lexical scope for functions (a function sees the names where it was written, not where it
+   is called).
+4. The 3 "too many paths" steps (one asks the permission API, in a reusable workflow).
+
 ## 2026-12-12: classic loops and `++` in jscript
 
 Why: a survey of the three corpora (446 github-script steps) showed which steps the evaluator
