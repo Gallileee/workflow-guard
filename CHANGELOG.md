@@ -4,7 +4,44 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.44.0 — WG010: `let`, `const` and `catch` names belong to their block in github-script checks
+## v0.45.0 — WG010: array writes and `delete` in github-script checks
+
+### A check that collects what's wrong in an array is followed
+
+The evaluator of github-script checks didn't follow `push`: the array stayed as it was. A
+common way to write a check, collecting the reasons to stop and failing when there are any,
+was reported as letting a stranger through:
+
+```js
+const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })
+const problems = []
+if (data.permission !== 'admin') problems.push(`${context.actor} is not an admin`)
+if (problems.length > 0) core.setFailed(problems.join('\n'))
+```
+
+`problems` stayed empty, so the last line never failed the step: a finding that isn't there.
+`delete checks.ok` had the same hole (the property stayed), and `allowed[0] = true` made the
+whole array unknown.
+
+Now an array of the script's own reached from a name (`problems`, `state.reasons`) changes
+with `push` and `unshift` (which give the new length) and `pop` and `shift` (which give the
+element they take out, `undefined` on an empty array). `a[i] = v` for an index inside the
+array or right after its end is followed, and `delete o.x` / `delete o['x']` takes the key out
+of a plain object of the script (and is `true`). These use the same copy-on-write check as a
+write to an object's property: when the array or object may be seen through something else
+(another name, a parameter, another array or object, a Map or Set, a promise), every name that
+can see it becomes unknown instead of keeping the old value.
+
+`splice`, `sort`, `reverse`, `fill`, `copyWithin`, `Object.assign(target, ...)`, a write past
+the end of an array or to its `length`, `delete` on an array's element or on `context`, and
+spread arguments (`a.push(...items)`) aren't followed: the names that see what they change
+become unknown. Before, most of them left those names as they were. `delete` of a plain name
+makes the script unknown.
+
+On a new corpus of 654 public workflow files (589 repositories, found by GitHub code search;
+the three older corpora were gone) the output is the same as v0.44.0.
+
+## v0.44.0 — WG010: `let`, `const` and `catch` names belong to their block in github-script checks (2026-12-16)
 
 ### A name declared inside a block no longer changes the one outside
 

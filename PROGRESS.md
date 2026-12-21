@@ -1,5 +1,43 @@
 # Progress log
 
+## 2026-12-21 (scheduled run): array writes and `delete` in jscript
+
+Why: next step 2 of the entry below, and a real false finding. A check that collects reasons in
+an array (`problems.push(...)`, then `if (problems.length) core.setFailed(...)`) read as letting
+a stranger through: `push` didn't change the array. `delete o.ok` kept the property.
+
+Acceptance criteria (docs/plans/2026-12-21-array-writes.md): push/unshift/pop/shift with their
+results; `a[i] = v` up to the end; `delete o.x`; sharing stays exact; in-place methods that
+aren't followed and `Object.assign` make what they change unknown.
+
+Done:
+- `jscript.py`: `_locate` (the chain and keys of `obj.a[k].b`, shared by writes, `delete` and
+  array methods), `_set`/`_remove` (copies of a plain object or an array), `_change` (the
+  copy-on-write step `_put` had, for any change), `_spoil`, `_delete`, `_array_call`,
+  `Object.assign` (spoils its target, unknown result).
+- Tests: 53 more in `test_jscript.py` (1670 in total).
+- README (How it works, limits), CHANGELOG v0.45.0 (and the v0.44.0 heading dated 2026-12-16),
+  version 0.45.0.
+
+What the corpus showed: the three corpora of earlier runs were lost with an old scratchpad,
+so a new one was built (GitHub code search, 654 workflow files of 589 public repositories, 51
+of them github-script on comments using `push`, `delete` or `Object.assign`). Findings
+identical to main (4602 lines, 0 diff, 0 crashes).
+
+Verified locally: `pytest -q -W error` 1670 passed; `ruff check`, `ruff format --check` clean;
+`release_check.py` 0 errors (v0.45.0 not tagged: expected). Mutation checks: 15 mutants, all
+killed (2 survived at first: spread arguments and a value not known to be an array; tests
+added). Code review (medium): 2 important fixed (`Object.assign` gave back its target as it was
+before the copy; `a.push(a.pop())` lost the push because the arguments replaced the array).
+
+Next steps:
+1. Tag v0.45.0 (owner's OK) once this is merged.
+2. A write whose value writes the same object (`o.x = (o.y = 1, 2)`) loses one of the two:
+   copy-on-write can't tell it from a reassignment. Mark copies, or make the root unknown.
+3. Lexical scope for functions (a function sees the names where it was written, not where it
+   is called).
+4. The 3 "too many paths" steps (one asks the permission API, in a reusable workflow).
+
 ## 2026-12-16: block scope for `let`/`const` in jscript
 
 Why: next step 3 of the entry below. Every `const`/`let` acted like a `var` of the whole script:
