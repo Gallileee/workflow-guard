@@ -1496,6 +1496,9 @@ def test_array_writes(script, fails):
         # A hole, the length, an unknown index.
         "const a = []\na[2] = 1\nif (a.length !== 3) core.setFailed('x')",
         "const a = [1, 2]\na.length = 0\nif (a.length === 2) core.setFailed('x')",
+        # Spread arguments; and a value that isn't known to be an array may not have the method.
+        "const a = []\na.push(...[1, 2])\nif (a.length === 1) core.setFailed('x')",
+        "const u = context.payload.list\ntry { u.push(1); core.setFailed('x') } catch {}",
         "const a = [true]\na[context.payload.i] = false\nif (a[0]) core.setFailed('x')",
         # delete on what isn't the script's own.
         "delete context.actor\nif (context.actor !== undefined) core.setFailed('x')",
