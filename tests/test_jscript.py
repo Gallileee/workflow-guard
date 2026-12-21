@@ -1493,6 +1493,10 @@ def test_array_writes(script, fails):
         "const a = [0]\na.fill(1)\nif (a[0] === 0) core.setFailed('x')",
         "const o = { ok: true }\nObject.assign(o, { ok: false })\nif (o.ok) core.setFailed('x')",
         "const o = { ok: true }\nconst p = o\nObject.assign(p, { ok: false })\nif (o.ok) core.setFailed('x')",
+        "const cfg = Object.assign({}, { ok: true })\nif (cfg.ok === undefined) core.setFailed('x')",
+        # The arguments change the same array: the push goes into the array they changed.
+        "const a = [1, 2]\na.push(a.pop())\nif (a.length === 1) core.setFailed('x')",
+        "const o = { list: [1, 2] }\no.list.push(o.list.pop())\nif (o.list.length === 1) core.setFailed('x')",
         # A hole, the length, an unknown index.
         "const a = []\na[2] = 1\nif (a.length !== 3) core.setFailed('x')",
         "const a = [1, 2]\na.length = 0\nif (a.length === 2) core.setFailed('x')",

@@ -1861,14 +1861,18 @@ def _array_call(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Values:
                 continue
             new: object = None
             result: object = UNKNOWN
-            if type(items) is list and not spread:
+            # The arguments changed the root (`a.push(a.pop())`): its copy is the array they
+            # changed, which this change can't be put into, so it becomes unknown.
+            moved = e2.names.get(root) is not chain[0]
+            if type(items) is list and not spread and not moved:
                 if method in ("push", "unshift"):
                     new = [*items, *args] if method == "push" else [*args, *items]  # type: ignore[misc]
                     result = float(len(new))  # type: ignore[arg-type]
                 elif method in ("pop", "shift"):
                     new = items[:-1] if method == "pop" else items[1:]
                     result = (items[-1] if method == "pop" else items[0]) if items else UNDEFINED
-            values.append((_change(e2, root, chain, keys, new, args), result))
+            changed = _change(e2, root, chain, keys, new, args)
+            values.append((changed.with_name(root, UNKNOWN) if moved else changed, result))
             if new is None and type(items) is not list:
                 thrown.append(e2)  # not an array: may not have that method
     return _cap(values), thrown
@@ -1954,7 +1958,7 @@ def _call(node: _Node, env: _Env) -> Values:
             if target is None or target is UNDEFINED:
                 thrown.append(e)
             else:
-                values.append((_spoil(e, [target]), target))
+                values.append((_spoil(e, [target]), UNKNOWN))
         return _cap(values), thrown
     if path and len(path) == 2 and isinstance(env.names.get(path[0]), _Collection):
         return _collection_call(path[0], path[1], arg_nodes, env)
