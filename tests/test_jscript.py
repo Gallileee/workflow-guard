@@ -1399,3 +1399,113 @@ def test_a_function_written_inside_the_block_sees_its_names():
     )
     r = run(script, {}, "NONE")
     assert r is not None and r.fails is True
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        API + "const problems = []\nif (data.permission !== 'admin') problems.push('not admin')\n"
+        "if (problems.length > 0) core.setFailed(problems.join(', '))",
+        API + "const errors = []\nif (!['admin', 'write'].includes(data.permission)) {\n"
+        "  errors.push(`${context.actor} can't write`)\n}\nif (errors.length) throw new Error(errors[0])",
+        API + "const missing = []\nfor (const p of ['admin', 'maintain']) {\n"
+        "  if (data.permission !== p) missing.unshift(p)\n}\nif (missing.length === 2) core.setFailed('no')",
+        API + "const state = { reasons: [] }\nif (data.permission === 'read') state.reasons.push('read')\n"
+        "if (data.permission === 'none') state.reasons.push('none')\n"
+        "if (state.reasons.length) core.setFailed('x')",
+        API + "const checks = { ok: true }\nif (data.permission !== 'admin') delete checks.ok\n"
+        "if (!checks.ok) core.setFailed('no')",
+        API + "const allowed = [false]\nif (data.permission === 'admin') allowed[0] = true\n"
+        "if (!allowed[0]) core.setFailed('no')",
+    ],
+)
+def test_array_writes_in_checks_that_fail_on_a_no(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # push gives the new length; unshift puts in front; pop and shift give what they take out.
+        ("const a = [1]\nconst n = a.push(2, 3)\nif (n === 3 && a[2] === 3) core.setFailed('x')", True),
+        ("const a = [1]\na.unshift(0)\nif (a[0] === 0 && a.length === 2) core.setFailed('x')", True),
+        ("const a = [1, 2]\nconst x = a.pop()\nif (x === 2 && a.length === 1) core.setFailed('x')", True),
+        ("const a = [1, 2]\nconst x = a.shift()\nif (x === 1 && a[0] === 2) core.setFailed('x')", True),
+        ("const a = []\nif (a.pop() === undefined && a.shift() === undefined) core.setFailed('x')", True),
+        ("const a = []\na.push()\nif (a.length === 0) core.setFailed('x')", True),
+        # Only where it's done: in a branch not taken the array stays.
+        ("const a = []\nif (context.eventName === 'push') a.push(1)\n"
+         "if (a.length) core.setFailed('x')", False),
+        ("const a = []\nif (context.eventName === 'issue_comment') a.push(1)\n"
+         "if (a.length) core.setFailed('x')", True),
+        # Inside a callback and a function: the caller's array.
+        ("const bad = []\n;['a', 'b'].forEach(x => { if (x === 'b') bad.push(x) })\n"
+         "if (bad[0] === 'b') core.setFailed('x')", True),
+        ("const out = []\nfunction add(v) { out.push(v) }\nadd(1)\nadd(2)\n"
+         "if (out.length === 2) core.setFailed('x')", True),
+        # Arguments are evaluated before the push.
+        ("const a = []\nlet n = 0\na.push(n++, n++)\nif (a[1] === 1 && n === 2) core.setFailed('x')", True),
+        # Element writes: inside the array or right after its end.
+        ("const a = [1, 2]\na[1] = 5\nif (a[1] === 5 && a.length === 2) core.setFailed('x')", True),
+        ("const a = [1]\na[a.length] = 2\nif (a.length === 2) core.setFailed('x')", True),
+        ("const a = [{ ok: false }]\na[0].ok = true\nif (a[0].ok) core.setFailed('x')", True),
+        ("const o = { list: [] }\no.list.push(1)\nif (o.list.length === 1) core.setFailed('x')", True),
+        ("const o = { list: [] }\no['list'][0] = 1\nif (o.list[0] === 1) core.setFailed('x')", True),
+        # delete takes the key out and is true.
+        ("const o = { a: 1, b: 2 }\nconst r = delete o.a\n"
+         "if (r === true && o.a === undefined && o.b === 2) core.setFailed('x')", True),
+        ("const o = { a: { b: 1 } }\ndelete o['a'].b\nif (o.a.b === undefined) core.setFailed('x')", True),
+        ("const o = { a: 1 }\ndelete o.zzz\nif (o.a === 1) core.setFailed('x')", True),
+        ("const o = { a: 1 }\nif (context.eventName === 'push') delete o.a\n"
+         "if (o.a !== 1) core.setFailed('x')",
+         False),
+        # A method of the array on undefined throws.
+        ("let a\n" + THREW % "a.push(1)", False),
+        ("const o = {}\n" + THREW % "o.list.push(1)", False),
+    ],
+)  # fmt: skip
+def test_array_writes(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # Shared: in JavaScript the step doesn't fail; a name that still sees the old array
+        # would make it look as if it did.
+        "const a = []\nconst b = a\nb.push(1)\nif (a.length === 0) core.setFailed('x')",
+        "const a = []\nconst b = a\na.push(1)\nif (b.length === 0) core.setFailed('x')",
+        "const a = []\nconst box = { a }\na.push(1)\nif (box.a.length === 0) core.setFailed('x')",
+        "const a = []\nconst p = Promise.resolve(a)\na.push(1)\n"
+        "if ((await p).length === 0) core.setFailed('x')",
+        "const a = []\nconst m = new Map([['k', a]])\na.push(1)\n"
+        "if (m.get('k').length === 0) core.setFailed('x')",
+        "const a = []\nfunction add(list) { list.push(1) }\nadd(a)\nif (a.length === 0) core.setFailed('x')",
+        "const o = { ok: true }\nconst p = o\ndelete p.ok\nif (o.ok) core.setFailed('x')",
+        "const a = [[]]\nconst inner = a[0]\na[0].push(1)\nif (inner.length === 0) core.setFailed('x')",
+        # Methods that change the array in place, and Object.assign: not followed.
+        "const a = [1, 2]\na.splice(0, 1)\nif (a.length === 2) core.setFailed('x')",
+        "const a = [2, 1]\na.sort()\nif (a[0] === 2) core.setFailed('x')",
+        "const a = [2, 1]\na.reverse()\nif (a[0] === 2) core.setFailed('x')",
+        "const a = [0]\na.fill(1)\nif (a[0] === 0) core.setFailed('x')",
+        "const o = { ok: true }\nObject.assign(o, { ok: false })\nif (o.ok) core.setFailed('x')",
+        "const o = { ok: true }\nconst p = o\nObject.assign(p, { ok: false })\nif (o.ok) core.setFailed('x')",
+        # A hole, the length, an unknown index.
+        "const a = []\na[2] = 1\nif (a.length !== 3) core.setFailed('x')",
+        "const a = [1, 2]\na.length = 0\nif (a.length === 2) core.setFailed('x')",
+        "const a = [true]\na[context.payload.i] = false\nif (a[0]) core.setFailed('x')",
+        # delete on what isn't the script's own.
+        "delete context.actor\nif (context.actor !== undefined) core.setFailed('x')",
+        "const a = [1]\ndelete a[0]\nif (a[0] === 1) core.setFailed('x')",
+    ],
+)
+def test_array_writes_not_followed(script):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is False
+
+
+def test_delete_of_a_name_is_not_followed():
+    assert run("let x = 1\ndelete x\nif (x) core.setFailed('x')", {}, "NONE") is None

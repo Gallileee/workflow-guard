@@ -1344,6 +1344,8 @@ def _unary(node: _Node, env: _Env) -> Values:
         out, thrown = _eval(node.children[0], env)
         fulfilled, rejected = _unwrap(out)
         return fulfilled, thrown + rejected
+    if op == "delete":
+        return _delete(node.children[0], env)
 
     def apply(v: object) -> object:
         if op == "!":
@@ -1486,11 +1488,14 @@ def _assign(node: _Node, env: _Env) -> Values:
     raise Unsupported("assignment target")
 
 
-def _write(target: _Node, value: _Node, op: str, env: _Env) -> Values:
-    """``obj.a.b = value`` (or ``obj[key]``): the keys first, then the value (JavaScript's order),
-    then the write (``_put``). A promise worth keeping is kept in the property."""
+def _locate(
+    node: _Node, env: _Env, last: bool
+) -> tuple[str, list[tuple[_Env, list[object], list[object]]], list[_Env]]:
+    """Where ``obj.a[k].b`` is: its root name and, on each path, its keys (index keys are
+    evaluated here, left to right) and ``chain``, what the root and each key but the last (or,
+    with ``last``, each key) lead to, root's first. Reading a key of undefined or null throws."""
     steps: list[_Node] = []
-    root = target
+    root = node
     while root.kind in ("member", "index"):
         steps.append(root)
         root = root.children[0]
@@ -1498,18 +1503,27 @@ def _write(target: _Node, value: _Node, op: str, env: _Env) -> Values:
         raise Unsupported("assignment target")
     steps.reverse()
     states, thrown = _seq([s.children[1] for s in steps if s.kind == "index"], env, lambda vals: vals)
-    values: list[tuple[_Env, object]] = []
+    found: list[tuple[_Env, list[object], list[object]]] = []
     for e, computed in states:
         given = iter(computed)  # type: ignore[call-overload]
         keys = [str(s.value) if s.kind == "member" else _key(next(given)) for s in steps]
-        held = e.names.get(str(root.value), UNKNOWN)
-        chain = [held]  # the objects written into, root's first (`o`, then `o.a`)
+        chain = [e.names.get(str(root.value), UNKNOWN)]
         try:
-            for key in keys[:-1]:
-                chain.append(_member(chain[-1], key))  # throws on undefined or null
+            for key in keys if last else keys[:-1]:
+                chain.append(_member(chain[-1], key))
         except _Throw:
             thrown.append(e)
             continue
+        found.append((e, chain, keys))
+    return str(root.value), found, thrown
+
+
+def _write(target: _Node, value: _Node, op: str, env: _Env) -> Values:
+    """``obj.a.b = value`` (or ``obj[key]``): the keys first, then the value (JavaScript's order),
+    then the write (``_put``). A promise worth keeping is kept in the property."""
+    root, located, thrown = _locate(target, env, False)
+    values: list[tuple[_Env, object]] = []
+    for e, chain, keys in located:
         if op == "=" and _kept(value, e):
             out, err = _promised(value, e)
         else:
@@ -1519,38 +1533,81 @@ def _write(target: _Node, value: _Node, op: str, env: _Env) -> Values:
         thrown += err
         for e2, v in out:
             try:
-                values.append((_put(e2, str(root.value), chain, keys, v), v))
+                values.append((_put(e2, root, chain, keys, v), v))
             except _Throw:
                 thrown.append(e2)
     return _cap(values), thrown
 
 
+def _delete(target: _Node, env: _Env) -> Values:
+    """``delete obj.a.b``: the key goes the way ``_put`` writes one; true."""
+    if target.kind not in ("member", "index"):
+        raise Unsupported("delete of that")
+    root, located, thrown = _locate(target, env, False)
+    values: list[tuple[_Env, object]] = []
+    for e, chain, keys in located:
+        if chain[-1] is None or chain[-1] is UNDEFINED:
+            thrown.append(e)  # deleting a property of undefined or null
+            continue
+        values.append((_change(e, root, chain, keys[:-1], _remove(chain[-1], keys[-1]), UNDEFINED), True))
+    return _cap(values), thrown
+
+
 def _put(env: _Env, root: str, chain: list[object], keys: list[object], value: object) -> _Env:
     """``root.k1.k2 = value``: ``chain`` holds what ``root`` and ``root.k1`` were before the
-    value was evaluated. Values are shared between paths and names, so the write makes new
-    objects (copy-on-write); that's only right for plain objects of the script nothing else can
-    see (``_alone``). Otherwise every name that can see one of them becomes unknown; a write to
-    anything else (``context``, ``github``, an array, a function) makes the name unknown, as
-    before."""
+    value was evaluated (``_change``)."""
     if chain[-1] is None or chain[-1] is UNDEFINED:
         raise _Throw  # setting a property of undefined or null
+    return _change(env, root, chain, keys[:-1], _set(chain[-1], keys[-1], value), value)
+
+
+def _set(obj: object, key: object, value: object) -> object:
+    """A copy of ``obj`` with ``key`` set: a plain object of the script, or an array with an
+    index up to its length (one past the end adds it); None for anything else."""
+    if type(obj) is dict and isinstance(key, str) and key != "__proto__":
+        return {**obj, key: value}
+    if type(obj) is list and isinstance(key, float) and key.is_integer() and 0 <= key <= len(obj):
+        i = int(key)
+        return [*obj[:i], value, *obj[i + 1 :]]
+    return None
+
+
+def _remove(obj: object, key: object) -> object:
+    """A copy of a plain object of the script without ``key``; None for anything else."""
+    if type(obj) is dict and isinstance(key, str):
+        return {k: v for k, v in obj.items() if k != key}
+    return None
+
+
+def _change(
+    env: _Env, root: str, chain: list[object], keys: list[object], new: object, value: object
+) -> _Env:
+    """``chain[-1]`` (reached from ``root`` through ``keys``) is now ``new``, which holds
+    ``value`` (None: a change not followed). Values are shared between paths and names, so the
+    change makes new objects up to the root (copy-on-write); that's only right for objects of the
+    script nothing else can see (``_alone``). Otherwise every name that can see one of them
+    becomes unknown (``_spoil``); a change to anything else (``context``, ``github``, a function)
+    makes the name unknown, as before."""
     if root not in env.names:
         return env.with_name(root, UNKNOWN)  # github, core, process: not followed after that
     held = chain[0]
-    if (
-        env.names[root] is held
-        and all(type(o) is dict for o in chain)
-        and all(isinstance(k, str) and k != "__proto__" for k in keys)
-        and _alone(env, chain, value)
-    ):
-        new = value
-        for o, key in zip(reversed(chain), reversed(keys), strict=True):
-            new = {**o, key: new}  # type: ignore[dict-item]
-        return env.with_name(root, new)
-    ours = [o for o in chain if isinstance(o, (dict, list)) and not isinstance(o, _Context)]
-    names = {k: UNKNOWN if ours and _references([v], ours) else v for k, v in env.names.items()}
-    if env.names[root] is held:
-        names[root] = UNKNOWN
+    if new is not None and env.names[root] is held and _alone(env, chain, value):
+        for o, key in zip(reversed(chain[:-1]), reversed(keys), strict=True):
+            new = _set(o, key, new)
+            if new is None:
+                break
+        else:
+            return env.with_name(root, new)
+    env = _spoil(env, chain)
+    return env.with_name(root, UNKNOWN) if env.names[root] is held else env
+
+
+def _spoil(env: _Env, objects: list[object]) -> _Env:
+    """Every name that can see one of ``objects`` (the script's own) becomes unknown."""
+    ours = [o for o in objects if isinstance(o, (dict, list)) and not isinstance(o, _Context)]
+    if not ours:
+        return env
+    names = {k: UNKNOWN if _references([v], ours) else v for k, v in env.names.items()}
     return _Env(names, env.outputs, env.failed, env.asked, env.reason)
 
 
@@ -1774,6 +1831,49 @@ def _collection_call(name: str, method: str, arg_nodes: list[_Node], env: _Env) 
     return values, thrown
 
 
+# Methods that change an array in place; the first four are followed (``_array_call``).
+_ARRAY_CHANGES = {"push", "unshift", "pop", "shift", "splice", "sort", "reverse", "fill", "copyWithin"}
+
+
+def _root(node: _Node) -> str | None:
+    """The name ``obj.a[k].b`` starts from, if it starts from one."""
+    while node.kind in ("member", "index"):
+        node = node.children[0]
+    return str(node.value) if node.kind == "name" else None
+
+
+def _array_call(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Values:
+    """``list.push(v)`` (``o.a[k].push(v)``) on an array reached from a name: the array, then the
+    arguments, then the change (``_change``). ``push``/``unshift`` give the new length,
+    ``pop``/``shift`` what they take out; other changes leave the names that see it unknown. On
+    anything not an array of the script the call is unknown, as before."""
+    method = str(callee.value)
+    root, located, thrown = _locate(callee.children[0], env, True)
+    spread = any(n.kind == "spread" for n in arg_nodes)
+    values: list[tuple[_Env, object]] = []
+    for e, chain, keys in located:
+        out, err = _seq(list(arg_nodes), e, lambda vals: vals)
+        thrown += err
+        for e2, args in out:
+            items = chain[-1]
+            if items is None or items is UNDEFINED:
+                thrown.append(e2)  # reading a method of undefined or null
+                continue
+            new: object = None
+            result: object = UNKNOWN
+            if type(items) is list and not spread:
+                if method in ("push", "unshift"):
+                    new = [*items, *args] if method == "push" else [*args, *items]  # type: ignore[misc]
+                    result = float(len(new))  # type: ignore[arg-type]
+                elif method in ("pop", "shift"):
+                    new = items[:-1] if method == "pop" else items[1:]
+                    result = (items[-1] if method == "pop" else items[0]) if items else UNDEFINED
+            values.append((_change(e2, root, chain, keys, new, args), result))
+            if new is None and type(items) is not list:
+                thrown.append(e2)  # not an array: may not have that method
+    return _cap(values), thrown
+
+
 def _combine(method: str, items: list[object], results: list[object]) -> object:
     tests = [_truthy(r) for r in results]
     if method == "some":
@@ -1839,7 +1939,23 @@ def _call(node: _Node, env: _Env) -> Values:
                 values += out
                 thrown += err2
         return _cap(values), thrown
+    if (
+        callee.kind == "member"
+        and str(callee.value) in _ARRAY_CHANGES
+        and _root(callee.children[0]) in env.names
+    ):
+        return _array_call(callee, arg_nodes, env)
     path = _callee_path(callee)
+    if path == ["Object", "assign"] and arg_nodes:
+        out, thrown = _seq(list(arg_nodes), env, lambda vals: vals)
+        values = []
+        for e, args in out:
+            target = args[0]  # type: ignore[index]
+            if target is None or target is UNDEFINED:
+                thrown.append(e)
+            else:
+                values.append((_spoil(e, [target]), target))
+        return _cap(values), thrown
     if path and len(path) == 2 and isinstance(env.names.get(path[0]), _Collection):
         return _collection_call(path[0], path[1], arg_nodes, env)
     if (
