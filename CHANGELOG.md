@@ -4,7 +4,36 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.46.0 — WG010: functions see the names where they were written in github-script checks
+## v0.47.0 — WG010: a github-script check is no longer taken to stop everyone when it may not
+
+### A check that may let a stranger through is reported
+
+The evaluator of github-script checks could conclude that a step always fails for someone who
+can't write when it doesn't, and then WG010 said nothing about a real hole. Closed:
+
+```js
+let ok = false
+await core.group('check', async () => { ok = true })
+if (!ok) core.setFailed('no')
+```
+
+- A function given to a call that isn't followed (`retry(async () => {...})`,
+  `exec.exec(..., { listeners })`, `list.reduce(...)`) was taken as never called. What it writes
+  is now unknown from there on, and so is an object such a call is given. `core.group` is
+  followed: its function runs.
+- Reading a name nothing declares, also one whose block has ended, may throw (`try { zz }
+  catch { ok = true }`).
+- A `Map` or `Set` changed under another name (`const n = m; n.set(...)`) or in an object.
+- An object read before a later part of the same expression writes it (`[o, (o.x = 1, 2)]`).
+- A callback on an unknown list runs any number of times (before: at most once), and `some`,
+  `every`, `find` and `findIndex` stop at the answer.
+- An object or a function read with an unknown key (`o[key].ok = true`, `handlers[key]()`).
+
+Also followed now: spread of a known list (`[...list]`, `f(...args)`), `delete`, `clear` and
+`size` of a Map or Set, and a `Set` of two people who may be the same one. A script that takes
+too long to follow is given up on.
+
+## v0.46.0 — WG010: functions see the names where they were written in github-script checks (2026-12-22)
 
 ### A helper is followed wherever it's called from
 
