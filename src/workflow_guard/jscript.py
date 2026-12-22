@@ -33,8 +33,9 @@ handler on the outcome, ``Promise.allSettled`` (a literal list), ``Promise.resol
 object of the script's own (``o.x = v``, ``o['x'] = v``, ``o.a.b = v``) changes it where nothing
 else can see the object; otherwise every name that can becomes unknown (see ``_put``). A
 condition it can't decide goes both ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow
-functions with an expression or a block) run where they are called, with their own parameters and declarations
-(``async``/``await`` change nothing here); ``.some``, ``.every``, ``.find``, ``.findIndex``,
+functions with an expression or a block) run where they are called, with their own parameters and
+declarations and the names of the place where they were written (see ``_Env``; ``async``/``await``
+change nothing here); ``.some``, ``.every``, ``.find``, ``.findIndex``,
 ``.filter``, ``.map`` and ``.forEach`` call their callback for each element of a known list (on
 an unknown one: zero or one call, and an unknown result). ``for (const x of list)`` runs once
 per element of a known list (a string, a Map's entries, a Set), and round after round on an
@@ -43,9 +44,8 @@ run round after round while the test may be true (see ``_loop``). A name that ke
 values in a loop (a counter) becomes unknown after 8 (see ``_widen``); ``break`` and
 ``continue`` work in every loop. ``const``/``let`` in a block (``{ }``, a branch, a loop
 body, ``try``/``catch``/``finally``) or a loop's head, and the ``catch`` name, are that
-block's own (see ``_scoped``); ``var`` and function statements are the function's. A function
-called where a block hides a name it uses makes the script unknown (functions run with the
-caller's names). ``x++``, ``--o.n`` and the other forms write the number one up or down;
+block's own (see ``_scoped``); ``var`` and function statements are the function's.
+``x++``, ``--o.n`` and the other forms write the number one up or down;
 ``<``, ``>``, ``<=`` and ``>=`` compare two numbers or two strings.
 ``do...while``, ``for...in``, ``switch``, classes, recursion past 8 calls, patterns on the left
 of an assignment and a default that may throw or change something make the script unknown.
@@ -62,8 +62,9 @@ import operator
 import posixpath
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from typing import NamedTuple
 
 from .conditions import STRANGER, UNKNOWN
 
@@ -107,19 +108,19 @@ def run(
     it uses something the evaluator doesn't follow. ``read(path)`` gives the text of a file of
     the repository (a path relative to its root, with ``/``) or None, for ``require``."""
     _READ[0] = read
-    _MODULES.clear()
+    _forget()
     _HOME[:] = [""]
     try:
         program = _Parser(_tokens(script, values)).program()
-        env = _Env({"context": _context(association)}, {}, False, False)
-        ends = _block(program, [env])
+        env = _Env({}, {}, False, False).opened(_cells({"context"}), _context(association))
+        ends = _block(program, [_enter(env, {"context"}, program)])
         if any(end.kind in ("break", "continue") for end in ends):
             raise Unsupported("break outside a loop")
     except (Unsupported, RecursionError):
         return None
     finally:
         _READ[0] = None
-        _MODULES.clear()
+        _forget()
     awaited: list[_End] = []
     for end in ends:  # github-script awaits what the script returns
         if end.kind == "return" and isinstance(end.value, _Promise):
@@ -142,6 +143,13 @@ def run(
         if outputs not in successes:
             successes.append(outputs)
     return Result(not successes, any(end.env.asked for end in ends), successes)
+
+
+def _forget() -> None:
+    """Drops what one ``run`` keeps outside its envs."""
+    _MODULES.clear()
+    _PINNED.clear()
+    _COPIES.clear()
 
 
 def paste(script: str, expressions: list[tuple[int, int]]) -> str:
@@ -373,6 +381,7 @@ class _Node:
     kind: str
     value: object = None
     children: tuple = ()
+    mentioned: set[str] | None = field(default=None, repr=False, compare=False)  # see _mentions
 
 
 class _Parser:
@@ -854,20 +863,75 @@ class _Parser:
 # --- running it on paper -------------------------------------------------------------------------
 
 
+class _Marker:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __repr__(self) -> str:
+        return self.name
+
+
+_UNSET = _Marker("unset")  # a const/let before its declaration ran (reading it throws)
+_LAST: list[int] = [0]
+
+
+def _fresh() -> int:
+    """A number larger than every one given before."""
+    _LAST[0] += 1
+    return _LAST[0]
+
+
+class _Cell(NamedTuple):
+    """Where one declared name keeps its value: each run of a block or a function makes new ones,
+    so two names of the same spelling never share one."""
+
+    name: str
+    number: int
+    lexical: bool  # const, let or a catch name (not var, a parameter or a function statement)
+
+
+def _cells(names: set[str], lexical: bool = False) -> dict[str, _Cell]:
+    return {n: _Cell(n, _fresh(), lexical) for n in sorted(names)}
+
+
 @dataclass
 class _Env:
-    names: dict[str, object]
+    """The state on one path. ``names`` holds every value there is (also the ones out of sight
+    here: a caller's, a name an inner one hides, what a function kept), by cell; ``scope`` says
+    which cell a name means at this place in the text. A function keeps the scope it was written
+    in (``_Fn``) and runs with it. A name in no scope is a global, kept under its own spelling."""
+
+    names: dict[str | _Cell, object]
     outputs: dict[str, object]
     failed: bool  # core.setFailed was called
     asked: bool  # the permission API was asked about the commenter
     reason: object = UNKNOWN  # on a path that throws: what is thrown (UNKNOWN everywhere else)
+    scope: dict[str, _Cell] = field(default_factory=dict)
+
+    def has(self, name: str | None) -> bool:
+        """Is ``name`` one the script declared or wrote?"""
+        return name in self.scope or name in self.names
+
+    def get(self, name: str, default: object = None) -> object:
+        cell = self.scope.get(name)
+        if cell is None:
+            return self.names.get(name, default)
+        if cell not in self.names:
+            raise Unsupported("a name whose value is gone")
+        value = self.names[cell]
+        return UNKNOWN if value is _UNSET else value
 
     def with_name(self, name: str, value: object) -> _Env:
-        return _Env({**self.names, name: value}, self.outputs, self.failed, self.asked, self.reason)
+        return replace(self, names={**self.names, self.scope.get(name, name): value})
+
+    def opened(self, cells: dict[str, _Cell], value: object) -> _Env:
+        """This env with ``cells`` in sight, each holding ``value``."""
+        names = {**self.names, **dict.fromkeys(cells.values(), value)}
+        return replace(self, names=names, scope={**self.scope, **cells})
 
     def throwing(self, reason: object) -> _Env:
         """This env on a path that throws ``reason`` (what ``catch`` and ``.catch`` get)."""
-        return _Env(self.names, self.outputs, self.failed, self.asked, reason)
+        return replace(self, reason=reason)
 
     def caught(self) -> tuple[_Env, object]:
         """The env with nothing thrown any more, and what was thrown. Every place that stops a
@@ -876,9 +940,10 @@ class _Env:
         return self.throwing(UNKNOWN), self.reason
 
     def key(self) -> str:
+        # (envs compared are at the same place in the text, where ``scope`` is the same)
         return repr(
             (
-                sorted((k, repr(v)) for k, v in self.names.items()),
+                sorted((str(k), repr(v)) for k, v in self.names.items()),
                 sorted(self.outputs.items(), key=str),
                 self.failed,
                 self.asked,
@@ -888,16 +953,19 @@ class _Env:
 
 
 class _Fn:
-    """A function value (compared and shown by identity)."""
+    """A function value (compared and shown by identity) with the names in sight where it was
+    written: the cells of the ones it mentions, so it sees what they hold when it runs."""
 
-    def __init__(self, params: list, body: object, block: bool, is_async: bool = False) -> None:
-        self.params, self.body, self.block, self.is_async = params, body, block, is_async
-        self.scope: dict[str, object] | None = None  # a required file's top-level names
-        self.home: str | None = None  # that file's folder (for a require inside the function)
-        self.hidden: dict[str, object] = {}  # outer names blocks hid where it was written (_scoped)
+    def __init__(self, node: _Node, env: _Env, name: str | None = None) -> None:
+        self.params, self.body, self.block, self.is_async = node.children
+        self.name = name  # a function expression's own name, which only its body sees
+        wanted = _mentions(node) | {_EXPORTED}
+        self.scope = {n: cell for n, cell in env.scope.items() if n in wanted}
+        self.home = _HOME[-1]  # the folder of the file it's in (for a require inside it)
+        self.number = _fresh()
 
     def __repr__(self) -> str:
-        return f"<function {id(self)}>"
+        return f"<function {self.number}>"
 
 
 class _Promise:
@@ -927,7 +995,6 @@ def _unwrap(values: list[tuple[_Env, object]]) -> tuple[list[tuple[_Env, object]
 
 
 _DEPTH: list[int] = [0]  # how many calls deep (one run at a time)
-_SCOPES: list[int] = [0]  # how many blocks with names of their own deep
 _MAX_DEPTH = 8
 _MAX_ROUNDS = 64  # rounds of one loop before it's given up on
 _WIDEN_AFTER = 8  # values a name takes at a loop's start before it's widened to UNKNOWN
@@ -1039,6 +1106,8 @@ def _equal(a: object, b: object, strict: bool) -> bool | None:
 def _member(obj: object, key: object) -> object:
     if obj is UNKNOWN or key is UNKNOWN:
         return UNKNOWN
+    if isinstance(obj, _Marker):
+        return UNKNOWN  # a required file's own module/exports
     if isinstance(obj, _Context):
         return obj.get(key, UNKNOWN)  # type: ignore[call-overload]
     if isinstance(obj, dict):
@@ -1183,16 +1252,17 @@ def _eval(node: _Node, env: _Env) -> Values:
         return _template_value(node.value, env)  # type: ignore[arg-type]
     if kind == "name":
         name = str(node.value)
-        if name in env.names:
-            return [(env, env.names[name])], []
-        return [(env, UNKNOWN)], []  # github, core, process, require... or an unknown global
+        if env.names.get(env.scope.get(name, name)) is _UNSET:
+            return [(env, UNKNOWN)], [env]  # before its const/let ran
+        return [(env, env.get(name, UNKNOWN))], []  # not there: github, core, process, require...
     if kind == "member":
         if node.value in ("GITHUB_WORKSPACE", "exports"):
             path = _callee_path(node)
-            if path == ["process", "env", "GITHUB_WORKSPACE"] and "process" not in env.names:
+            if path == ["process", "env", "GITHUB_WORKSPACE"] and not env.has("process"):
                 return [(env, _WORKSPACE)], []
-            if path == ["module", "exports"] and env.names.get("module") is _MODULE:
-                return [(env, env.names[_EXPORTED])], []
+            if path == ["module", "exports"] and env.get("module") is _MODULE:
+                exported = env.get(_EXPORTED)
+                return [(env, UNKNOWN if exported is _LOADED else exported)], []
         return _map1(node.children[0], env, lambda v: _member(v, node.value))
     if kind == "optmember":
         return _map1(
@@ -1246,7 +1316,7 @@ def _eval(node: _Node, env: _Env) -> Values:
     if kind == "spread":
         return _eval(node.children[0], env)
     if kind == "function":
-        return [(env, _written(_Fn(*node.children), env))], []
+        return [(env, _Fn(node, env, node.value))], []  # type: ignore[arg-type]
     raise Unsupported(kind)
 
 
@@ -1473,9 +1543,7 @@ def _assign(node: _Node, env: _Env) -> Values:
     if target.kind in ("member", "index") and not (
         path
         and len(path) >= 2
-        and (
-            (env.names.get(path[0]) is _MODULE and path[1] == "exports") or env.names.get(path[0]) is _EXPORTS
-        )
+        and ((env.get(path[0]) is _MODULE and path[1] == "exports") or env.get(path[0]) is _EXPORTS)
     ):
         return _write(target, value, str(node.value), env)
     out, thrown = _eval(value, env)
@@ -1507,7 +1575,7 @@ def _locate(
     for e, computed in states:
         given = iter(computed)  # type: ignore[call-overload]
         keys = [str(s.value) if s.kind == "member" else _key(next(given)) for s in steps]
-        chain = [e.names.get(str(root.value), UNKNOWN)]
+        chain = [e.get(str(root.value), UNKNOWN)]
         try:
             for key in keys if last else keys[:-1]:
                 chain.append(_member(chain[-1], key))
@@ -1533,10 +1601,25 @@ def _write(target: _Node, value: _Node, op: str, env: _Env) -> Values:
         thrown += err
         for e2, v in out:
             try:
-                values.append((_put(e2, root, chain, keys, v), v))
+                now = _current(e2, root, chain, keys[:-1])
+                values.append((_put(e2, root, now, keys, v), v))
             except _Throw:
                 thrown.append(e2)
     return _cap(values), thrown
+
+
+def _current(env: _Env, root: str, chain: list[object], keys: list[object]) -> list[object]:
+    """``chain`` (what ``root`` and each of ``keys`` led to before a value was evaluated) as it is
+    now, where evaluating the value wrote to the same objects (``o.x = (o.y = 1, 2)``): their
+    newest copies. Where the names lead to other objects now, ``chain`` as it was."""
+    now = [env.get(root, UNKNOWN)]
+    try:
+        for key in keys:
+            now.append(_member(now[-1], key))
+    except _Throw:
+        return chain
+    same = all(_origin(a) is _origin(b) for a, b in zip(now, chain, strict=True))
+    return now if same else chain
 
 
 def _delete(target: _Node, env: _Env) -> Values:
@@ -1554,28 +1637,43 @@ def _delete(target: _Node, env: _Env) -> Values:
 
 
 def _put(env: _Env, root: str, chain: list[object], keys: list[object], value: object) -> _Env:
-    """``root.k1.k2 = value``: ``chain`` holds what ``root`` and ``root.k1`` were before the
-    value was evaluated (``_change``)."""
+    """``root.k1.k2 = value``: ``chain`` holds what ``root`` and ``root.k1`` lead to
+    (``_change``)."""
     if chain[-1] is None or chain[-1] is UNDEFINED:
         raise _Throw  # setting a property of undefined or null
     return _change(env, root, chain, keys[:-1], _set(chain[-1], keys[-1], value), value)
+
+
+_COPIES: dict[int, tuple[object, object]] = {}  # id of a copy -> (the copy, what it's a copy of)
+
+
+def _copy(old: object, new: object) -> object:
+    """``new``, noted as the same object of the script as ``old`` after a change."""
+    _COPIES[id(new)] = (new, _origin(old))
+    return new
+
+
+def _origin(value: object) -> object:
+    """The first version of an object that writes have copied: the same one for each copy."""
+    noted = _COPIES.get(id(value))
+    return value if noted is None else noted[1]
 
 
 def _set(obj: object, key: object, value: object) -> object:
     """A copy of ``obj`` with ``key`` set: a plain object of the script, or an array with an
     index up to its length (one past the end adds it); None for anything else."""
     if type(obj) is dict and isinstance(key, str) and key != "__proto__":
-        return {**obj, key: value}
+        return _copy(obj, {**obj, key: value})
     if type(obj) is list and isinstance(key, float) and key.is_integer() and 0 <= key <= len(obj):
         i = int(key)
-        return [*obj[:i], value, *obj[i + 1 :]]
+        return _copy(obj, [*obj[:i], value, *obj[i + 1 :]])
     return None
 
 
 def _remove(obj: object, key: object) -> object:
     """A copy of a plain object of the script without ``key``; None for anything else."""
     if type(obj) is dict and isinstance(key, str):
-        return {k: v for k, v in obj.items() if k != key}
+        return _copy(obj, {k: v for k, v in obj.items() if k != key})
     return None
 
 
@@ -1588,10 +1686,10 @@ def _change(
     script nothing else can see (``_alone``). Otherwise every name that can see one of them
     becomes unknown (``_spoil``); a change to anything else (``context``, ``github``, a function)
     makes the name unknown, as before."""
-    if root not in env.names:
+    if not env.has(root):
         return env.with_name(root, UNKNOWN)  # github, core, process: not followed after that
     held = chain[0]
-    if new is not None and env.names[root] is held and _alone(env, chain, value):
+    if new is not None and env.get(root) is held and _alone(env, chain, value):
         for o, key in zip(reversed(chain[:-1]), reversed(keys), strict=True):
             new = _set(o, key, new)
             if new is None:
@@ -1599,7 +1697,7 @@ def _change(
         else:
             return env.with_name(root, new)
     env = _spoil(env, chain)
-    return env.with_name(root, UNKNOWN) if env.names[root] is held else env
+    return env.with_name(root, UNKNOWN) if env.get(root) is held else env
 
 
 def _spoil(env: _Env, objects: list[object]) -> _Env:
@@ -1608,45 +1706,50 @@ def _spoil(env: _Env, objects: list[object]) -> _Env:
     if not ours:
         return env
     names = {k: UNKNOWN if _references([v], ours) else v for k, v in env.names.items()}
-    return _Env(names, env.outputs, env.failed, env.asked, env.reason)
+    return replace(env, names=names)
 
 
 def _alone(env: _Env, chain: list[object], value: object) -> bool:
     """Is each object of ``chain`` seen once only (through the one before it), by every value
     the env holds, and not by ``value``? An object bound to two names, kept by an array, another
-    object, a Map or Set, a promise or a required file's functions is shared, and writing a copy
-    of it would leave the others seeing the old one."""
+    object, a Map or Set or a promise is shared, and writing a copy of it would leave the others
+    seeing the old one."""
     counts = _references(list(env.names.values()), chain)  # (a path that runs throws nothing)
     return all(n == 1 for n in counts.values()) and not _references([value], chain)
 
 
 def _references(values: list[object], targets: list[object]) -> dict[int, int]:
-    """How often each of ``targets`` (by identity) is reached from ``values``; only the ones
-    reached are in it. What's inside a value reached twice is looked at once, which is enough to
-    tell one from more than one: a target inside it is also reached through its own parent (or
-    is that value)."""
-    wanted = {id(t) for t in targets}
+    """How often each of ``targets`` (or another copy of it, ``_origin``) is reached from
+    ``values``; only the ones reached are in it. What's inside a value reached twice is looked at
+    once, which is enough to tell one from more than one: a target inside it is also reached
+    through its own parent (or is that value)."""
+    wanted = {id(_origin(t)) for t in targets}
     counts: dict[int, int] = {}
     seen: set[int] = set()
     todo = list(values)
     while todo:
         v = todo.pop()
-        if id(v) in wanted:
-            counts[id(v)] = counts.get(id(v), 0) + 1
+        origin = id(_origin(v))
+        if origin in wanted:
+            counts[origin] = counts.get(origin, 0) + 1
         if id(v) in seen:
             continue
         seen.add(id(v))
-        if isinstance(v, dict):
-            todo += v.values()
-        elif isinstance(v, list):
-            todo += v
-        elif isinstance(v, _Promise):
-            todo.append(v.value)
-        elif isinstance(v, _Collection):
-            todo += [x for pair in v.pairs for x in pair]
-        elif isinstance(v, _Fn) and v.scope is not None:
-            todo += v.scope.values()
+        todo += _inside(v)
     return counts
+
+
+def _inside(value: object) -> list[object]:
+    """The values ``value`` holds itself (a function holds names, not values: ``_Fn.scope``)."""
+    if isinstance(value, dict):
+        return list(value.values())
+    if isinstance(value, list):
+        return value
+    if isinstance(value, _Promise):
+        return [value.value]
+    if isinstance(value, _Collection):
+        return [x for pair in value.pairs for x in pair]
+    return []
 
 
 def _callee_path(node: _Node) -> list[str] | None:
@@ -1675,118 +1778,125 @@ def _names(target: _Node) -> list[str]:
     return [name for sub in subs for name in _names(sub)]
 
 
-def _locals(body: object, params: _Node) -> set[str]:
-    """The names a function declares itself (parameters, const/let/var, inner functions):
-    they don't change the caller's names."""
-    names = set(_names(params))
-    todo = list(body) if isinstance(body, list) else []
-    while todo:
-        node = todo.pop()
-        if not isinstance(node, _Node) or node.kind == "function":
-            continue  # a nested function's names are its own
-        if node.kind == "declare":
-            names.update(_names(node.children[0]))
-        elif node.kind == "fundecl":
-            names.add(str(node.value))
-            continue
-        elif node.kind == "forof":
-            names.update(_names(node.value))  # type: ignore[arg-type]
-        for child in node.children:
-            if isinstance(child, list):
-                todo += child
-            elif isinstance(child, tuple):
-                todo += [c for c in child if isinstance(c, (_Node, list))]
-            else:
-                todo.append(child)
-        if isinstance(node.value, list):
-            todo += node.value
-    return names
-
-
-_ABSENT = object()
-
-
-def _written(fn: _Fn, env: _Env) -> _Fn:
-    """``fn`` with the outer names that blocks hide where it is written (see ``_scoped``)."""
-    fn.hidden = {k: v for k, v in env.names.items() if k.startswith("\x04")}
-    return fn
-
-
-def _mentions(body: object) -> set[str]:
-    """Every name a function's body (or anything inside it) mentions."""
+def _hoisted(body: object) -> tuple[set[str], set[str]]:
+    """The names a function's (or the script's) body declares for all of it, wherever they stand:
+    ``var`` and function statements; and which of them are function statements inside a block."""
     names: set[str] = set()
-    todo = [body]
+    nested: set[str] = set()
+    top = list(body) if isinstance(body, list) else []
+    todo = list(top)
     while todo:
         node = todo.pop()
         if isinstance(node, (list, tuple)):
             todo += node
-        elif isinstance(node, _Node):
-            if node.kind == "name":
-                names.add(str(node.value))
-            todo += [node.value, *node.children]
-    return names
+            continue
+        if not isinstance(node, _Node) or node.kind == "function":
+            continue  # a nested function's names are its own
+        if node.kind == "fundecl":
+            names.add(str(node.value))
+            if not any(node is stmt for stmt in top):
+                nested.add(str(node.value))
+            continue
+        if node.kind == "declare" and node.children[1] == "var":
+            names.update(_names(node.children[0]))
+        elif node.kind == "forof" and node.children[2] == "var":
+            names.update(_names(node.value))  # type: ignore[arg-type]
+        todo += [node.value, *node.children]
+    return names, nested
+
+
+def _enter(env: _Env, params: set[str], body: list[_Node]) -> _Env:
+    """``env`` (with ``params`` in sight) where the body of a function, the script or a required
+    file starts: every name it declares is there, ``var`` undefined, ``const``/``let`` unset."""
+    hoisted, nested = _hoisted(body)
+    lexical = _declared(body)
+    if nested & (params | lexical):
+        raise Unsupported("a function statement in a block with the name of another")
+    env = env.opened(_cells(hoisted - params), UNDEFINED)
+    return env.opened(_cells(lexical, True), _UNSET)
+
+
+def _leave(env: _Env, scope: dict[str, _Cell], mark: int, value: object = None) -> _Env:
+    """``env`` back in ``scope``, without the cells made since ``mark`` (a number) that nothing
+    can see any more: not ``scope``, nor a function reached from another cell, from what is
+    thrown or from ``value`` (what the block or function gives)."""
+    own = {c for c in env.names if isinstance(c, _Cell) and c.number > mark} - _PINNED
+    own -= set(scope.values())
+    if not own:
+        return replace(env, scope=scope)
+    todo = [v for c, v in env.names.items() if c not in own] + [value, env.reason]
+    seen: set[int] = set()
+    while todo:
+        v = todo.pop()
+        if id(v) in seen:
+            continue
+        seen.add(id(v))
+        todo += _inside(v)
+        if isinstance(v, _Fn):
+            kept = own & set(v.scope.values())
+            own -= kept
+            todo += [env.names[c] for c in kept]
+    return replace(env, names={c: v for c, v in env.names.items() if c not in own}, scope=scope)
+
+
+def _mentions(function: _Node) -> set[str]:
+    """Every name a function (or anything inside it) mentions; worked out once per function."""
+    if function.mentioned is None:
+        names: set[str] = set()
+        todo: list[object] = [function.children]
+        while todo:
+            node = todo.pop()
+            if isinstance(node, (list, tuple)):
+                todo += node
+            elif isinstance(node, _Node):
+                if node.kind == "name":
+                    names.add(str(node.value))
+                todo += [node.value, *node.children]
+        function.mentioned = names
+    return function.mentioned
 
 
 def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
-    """Calls ``fn``: its body runs with the parameters bound; afterwards the caller's names are
-    back, but changes to names the function doesn't declare stay (they're the caller's)."""
+    """Calls ``fn``: its body runs with the names in sight where it was written, its parameters
+    and its declarations; afterwards the caller's names are in sight again. What it wrote to
+    names outside it stays."""
     if _DEPTH[0] >= _MAX_DEPTH:
         raise Unsupported("calls too deep")
     _DEPTH[0] += 1
-    _HOME.append(fn.home if fn.home is not None else _HOME[-1])
+    _HOME.append(fn.home)
+    mark = _fresh()
+
+    def back(after: _Env, value: object = None) -> _Env:
+        return _leave(after, env.scope, mark, value)
+
     try:
-        local = _locals(fn.body, fn.params) | set(fn.scope or ())
-        # Functions run with the caller's names. Inside a block that hides an outer name the
-        # function was written outside of, it would see (and write) the block's own one instead.
-        newer = {
-            k.split(":", 1)[1]
-            for k, v in env.names.items()
-            if k.startswith("\x04") and fn.hidden.get(k, _ABSENT) is not v
-        }
-        if (newer - local) & _mentions(fn.body):
-            raise Unsupported("a function called where a block hides a name it uses")
-        # The caller's names the function hides stay in the env under a name of their own
-        # (still seen by a write, `_alone`), and come back from there.
-        hidden = {_hidden(k): env.names[k] for k in local if k in env.names}
-        base = _Env(
-            {**env.names, **hidden, **(fn.scope or {})}, env.outputs, env.failed, env.asked, env.reason
-        )
+        params = set(_names(fn.params))
+        inner = replace(env, scope=fn.scope)
+        if fn.name is not None:
+            inner = inner.opened(_cells({fn.name}), fn)
         try:
-            inner = _bind(fn.params, list(args), base)
+            inner = _bind(fn.params, list(args), inner.opened(_cells(params), UNKNOWN))
         except _Throw:
             return [], [env]  # a parameter pattern on undefined or null
         values: list[tuple[_Env, object]] = []
         thrown: list[_Env] = []
         if fn.block:
-            for end in _block(fn.body, [inner]):  # type: ignore[arg-type]
+            for end in _block(fn.body, [_enter(inner, params, fn.body)]):
                 if end.kind in ("exit_ok", "exit_fail", "break", "continue"):
                     raise Unsupported(f"{end.kind} inside a function")
                 if end.kind == "throw":
-                    thrown.append(_back(end.env, env, local))
+                    thrown.append(back(end.env))
                 else:
-                    values.append(
-                        (_back(end.env, env, local), end.value if end.kind == "return" else UNDEFINED)
-                    )
+                    value = end.value if end.kind == "return" else UNDEFINED
+                    values.append((back(end.env, value), value))
         else:
-            out, err = _eval(fn.body, inner)  # type: ignore[arg-type]
-            values = [(_back(e, env, local), v) for e, v in out]
-            thrown = [_back(e, env, local) for e in err]
+            out, err = _eval(fn.body, inner)
+            values = [(back(e, v), v) for e, v in out]
+            thrown = [back(e) for e in err]
         return values, thrown
     finally:
         _DEPTH[0] -= 1
         _HOME.pop()
-
-
-def _back(after: _Env, before: _Env, local: set[str]) -> _Env:
-    hidden = {_hidden(k): k for k in local if k in before.names}
-    names = {k: v for k, v in after.names.items() if k not in local and k not in hidden}
-    names.update({k: after.names[h] for h, k in hidden.items()})
-    return _Env(names, after.outputs, after.failed, after.asked, after.reason)
-
-
-def _hidden(name: str) -> str:
-    """Where a caller's ``name`` waits while the function called (this deep) hides it."""
-    return f"\x03{_DEPTH[0]}:{name}"
 
 
 def _callback(method: str, items: object, fn: _Fn, env: _Env) -> Values:
@@ -1818,8 +1928,9 @@ def _collection_call(name: str, method: str, arg_nodes: list[_Node], env: _Env) 
     out, thrown = _seq(list(arg_nodes), env, apply)
     values: list[tuple[_Env, object]] = []
     for e, args in out:
-        held = e.names[name]
-        assert isinstance(held, _Collection)
+        held = e.get(name)
+        if not isinstance(held, _Collection):
+            raise Unsupported("a Map or Set its own arguments replace")
         if method in ("has", "get"):
             values.append((e, _method(held, method, args)))  # type: ignore[arg-type]
         elif method in ("set", "add") and args:
@@ -1855,15 +1966,16 @@ def _array_call(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Values:
         out, err = _seq(list(arg_nodes), e, lambda vals: vals)
         thrown += err
         for e2, args in out:
-            items = chain[-1]
-            if items is None or items is UNDEFINED:
+            if chain[-1] is None or chain[-1] is UNDEFINED:
                 thrown.append(e2)  # reading a method of undefined or null
                 continue
+            now = _current(e2, root, chain, keys)
+            items = now[-1]
             new: object = None
             result: object = UNKNOWN
-            # The arguments changed the root (`a.push(a.pop())`): its copy is the array they
-            # changed, which this change can't be put into, so it becomes unknown.
-            moved = e2.names.get(root) is not chain[0]
+            # The arguments put something else under the root: which array changes isn't
+            # followed, so the root becomes unknown.
+            moved = e2.get(root) is not now[0]
             if type(items) is list and not spread and not moved:
                 if method in ("push", "unshift"):
                     new = [*items, *args] if method == "push" else [*args, *items]  # type: ignore[misc]
@@ -1871,7 +1983,9 @@ def _array_call(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Values:
                 elif method in ("pop", "shift"):
                     new = items[:-1] if method == "pop" else items[1:]
                     result = (items[-1] if method == "pop" else items[0]) if items else UNDEFINED
-            changed = _change(e2, root, chain, keys, new, args)
+            if new is not None:
+                new = _copy(items, new)
+            changed = _change(e2, root, now, keys, new, args)
             values.append((changed.with_name(root, UNKNOWN) if moved else changed, result))
             if new is None and type(items) is not list:
                 thrown.append(e2)  # not an array: may not have that method
@@ -1926,7 +2040,7 @@ def _call(node: _Node, env: _Env) -> Values:
         return _cap(values), thrown
     if (
         callee.kind not in ("name", "member")
-        or (callee.kind == "name" and isinstance(env.names.get(str(callee.value)), _Fn))
+        or (callee.kind == "name" and isinstance(env.get(str(callee.value)), _Fn))
         or _own_method(callee, env)
     ):
         fns, thrown = _eval(callee, env)
@@ -1943,11 +2057,7 @@ def _call(node: _Node, env: _Env) -> Values:
                 values += out
                 thrown += err2
         return _cap(values), thrown
-    if (
-        callee.kind == "member"
-        and str(callee.value) in _ARRAY_CHANGES
-        and _root(callee.children[0]) in env.names
-    ):
+    if callee.kind == "member" and str(callee.value) in _ARRAY_CHANGES and env.has(_root(callee.children[0])):
         return _array_call(callee, arg_nodes, env)
     path = _callee_path(callee)
     if path == ["Object", "assign"] and arg_nodes:
@@ -1960,7 +2070,7 @@ def _call(node: _Node, env: _Env) -> Values:
             else:
                 values.append((_spoil(e, [target]), UNKNOWN))
         return _cap(values), thrown
-    if path and len(path) == 2 and isinstance(env.names.get(path[0]), _Collection):
+    if path and len(path) == 2 and isinstance(env.get(path[0]), _Collection):
         return _collection_call(path[0], path[1], arg_nodes, env)
     if (
         path
@@ -1985,13 +2095,13 @@ def _call(node: _Node, env: _Env) -> Values:
 
 def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values:
     if path in (["core", "setFailed"],):
-        return [(_Env(env.names, env.outputs, True, env.asked, env.reason), UNDEFINED)], []
+        return [(replace(env, failed=True), UNDEFINED)], []
     if path == ["core", "setOutput"] and len(args) >= 2:
         name = args[0]
         if not isinstance(name, str):
             raise Unsupported("setOutput with an unknown name")
         outputs = {**env.outputs, name: _output_text(args[1])}
-        return [(_Env(env.names, outputs, env.failed, env.asked, env.reason), UNDEFINED)], []
+        return [(replace(env, outputs=outputs), UNDEFINED)], []
     if path and path[0] in ("core", "console") and path[-1] in (
         "info", "debug", "warning", "notice", "error", "log", "warn", "startGroup", "endGroup",
     ):  # fmt: skip
@@ -2037,14 +2147,14 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
         request = args[0] if args else UNKNOWN
         user = request.get("username", UNKNOWN) if isinstance(request, dict) else UNKNOWN
         if user is STRANGER:
-            asked = _Env(env.names, env.outputs, env.failed, True, env.reason)
+            asked = replace(env, asked=True)
             values = [(asked, value) for value in _stranger_permission()]
             return values, [asked.throwing(_not_found())]
         return [(env, UNKNOWN)], [env]
     if path == ["require"] and args and isinstance(args[0], str):
-        exports = _require(args[0])
-        if exports is not _NOT_FOLLOWED:
-            return [(env, exports)], []
+        required = _require(args[0], env)
+        if required is not None:
+            return [required], []
     # Any other call (github.rest..., require, exec): an unknown answer, and it may throw.
     return [(env, UNKNOWN)], [env]
 
@@ -2081,7 +2191,7 @@ def _settle_raw(node: _Node, env: _Env) -> Settled:
             return _all_settled(list(arg_nodes[0].children), env)
         if path == ["Promise", "all"] and len(arg_nodes) == 1 and arg_nodes[0].kind == "array":
             return _all(list(arg_nodes[0].children), env)
-        held = env.names.get(path[0]) if path else None
+        held = env.get(path[0]) if path else None
         if (
             callee.kind == "function"
             or (callee.kind == "name" and isinstance(held, _Fn))
@@ -2121,7 +2231,7 @@ def _kept(node: _Node, env: _Env) -> bool:
     path = _callee_path(callee)
     if not path:
         return False
-    held = env.names.get(path[0])
+    held = env.get(path[0])
     if len(path) == 1:
         return isinstance(held, _Fn) and held.is_async
     if held is not None and held is not UNKNOWN:
@@ -2288,7 +2398,10 @@ def _block(body: list[_Node], envs: list[_Env]) -> list[_End]:
     current = envs
     for stmt in body:
         if stmt.kind == "fundecl":
-            current = [e.with_name(str(stmt.value), _written(_Fn(*stmt.children), e)) for e in current]
+            name = str(stmt.value)
+            if any((cell := e.scope.get(name)) is None or cell.lexical for e in current):
+                raise Unsupported("a function statement in a block with the name of another")
+            current = [e.with_name(name, _Fn(stmt, e)) for e in current]
     for stmt in body:
         nxt: list[_Env] = []
         for env in current:
@@ -2322,31 +2435,13 @@ def _body(body: list[_Node], envs: list[_Env]) -> list[_End]:
 
 
 def _scoped(names: set[str], envs: list[_Env], run: Callable[[list[_Env]], list[_End]]) -> list[_End]:
-    """``run`` with ``names`` its own: the outer values wait in the env under a name of their
-    own (still seen by a write, ``_alone``) and come back however ``run`` ends; a name that had
-    no outer value is gone afterwards."""
-    if not names:
+    """``run`` with ``names`` its own (new cells): the outer ones of the same spelling are out of
+    sight, not gone, and in sight again however ``run`` ends."""
+    if not names or not envs:
         return run(envs)
-    _SCOPES[0] += 1
-    slots = {n: f"\x04{_SCOPES[0]}:{n}" for n in names}
-    try:
-        ends = run([_hide(e, slots) for e in envs])
-    finally:
-        _SCOPES[0] -= 1
-    return _dedupe([_End(end.kind, _reveal(end.env, slots), end.value) for end in ends])
-
-
-def _hide(env: _Env, slots: dict[str, str]) -> _Env:
-    names = {k: v for k, v in env.names.items() if k not in slots}
-    names.update({slot: env.names[n] for n, slot in slots.items() if n in env.names})
-    return _Env(names, env.outputs, env.failed, env.asked, env.reason)
-
-
-def _reveal(env: _Env, slots: dict[str, str]) -> _Env:
-    hidden = set(slots.values())
-    names = {k: v for k, v in env.names.items() if k not in slots and k not in hidden}
-    names.update({n: env.names[slot] for n, slot in slots.items() if slot in env.names})
-    return _Env(names, env.outputs, env.failed, env.asked, env.reason)
+    mark, cells, scope = _fresh(), _cells(names, True), envs[0].scope
+    ends = run([e.opened(cells, _UNSET) for e in envs])
+    return _dedupe([_End(end.kind, _leave(end.env, scope, mark, end.value), end.value) for end in ends])
 
 
 def _statement(stmt: _Node, env: _Env) -> list[_End]:
@@ -2368,17 +2463,19 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
     if kind == "forof":
         word = stmt.children[2]
         own = set() if word == "var" else set(_names(stmt.value))  # type: ignore[arg-type]
-        return _scoped(own, [env], lambda envs: _for_of(stmt, envs[0]))
+        return _scoped(own, [env], lambda envs: _for_of(stmt, envs[0], own))
     if kind == "loop":
         init = stmt.children[0]
         own = _declared([init]) if init is not None and init.kind == "block" else set()
-        return _scoped(own, [env], lambda envs: _loop(stmt, envs[0]))
+        return _scoped(own, [env], lambda envs: _loop(stmt, envs[0], own))
     if kind == "expr":
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
         return [_End("normal", e) for e, _ in out] + [_End("throw", e) for e in thrown]
     if kind == "declare":
         target = stmt.children[0]
         if stmt.value is None:
+            if stmt.children[1] == "var":
+                return [_End("normal", env)]  # undefined since the function started, or as it is
             return [_End("normal", _bind(target, UNDEFINED, env))]
         if target.kind == "name" and _kept(stmt.value, env):  # type: ignore[arg-type]
             kept, thrown = _keep(stmt.value, env, str(target.value))  # type: ignore[arg-type]
@@ -2444,22 +2541,26 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
     raise Unsupported(kind)
 
 
-def _for_of(stmt: _Node, env: _Env) -> list[_End]:
+def _for_of(stmt: _Node, env: _Env, own: set[str]) -> list[_End]:
     """``for (const x of items)``: once per element of a known list; otherwise round after
-    round with ``x`` unknown until no new state turns up (the loop may end before any round)."""
+    round with ``x`` unknown until no new state turns up (the loop may end before any round).
+    Each round has its own ``x`` (``own``: the names the head declares with const/let)."""
     target = stmt.value
     iterable, body, _ = stmt.children
     out, thrown = _eval(iterable, env)
     ends = [_End("throw", e) for e in thrown]
 
-    def bound(envs: list[_Env], item: object) -> list[_Env]:
-        result = []
+    def once(envs: list[_Env], item: object) -> list[_End]:
+        bound, failed = [], []
         for e in envs:
             try:
-                result.append(_bind(target, item, e))  # type: ignore[arg-type]
+                bound.append(_bind(target, item, e))  # type: ignore[arg-type]
             except _Throw:
-                ends.append(_End("throw", e))
-        return result
+                failed.append(_End("throw", e))
+        return failed + _body(body, bound)
+
+    def each(envs: list[_Env], item: object) -> list[_End]:
+        return _scoped(own, envs, lambda inner: once(inner, item))
 
     for start, value in out:
         try:
@@ -2471,7 +2572,7 @@ def _for_of(stmt: _Node, env: _Env) -> list[_End]:
             current = [start]
             for item in items:
                 again: list[_Env] = []
-                for end in _body(body, bound(current, item)):
+                for end in each(current, item):
                     if end.kind in ("normal", "continue"):
                         again.append(end.env)
                     elif end.kind == "break":
@@ -2481,13 +2582,14 @@ def _for_of(stmt: _Node, env: _Env) -> list[_End]:
                 current = [e.env for e in _dedupe([_End("normal", e) for e in again])]
             ends += [_End("normal", e) for e in current]
             continue
-        history: dict[str, set[str]] = {}
+        history: dict[str | _Cell, set[str]] = {}
         seen: set[str] = set()
-        current = _unseen(_widen([start], history), seen)
+        mark = _fresh()
+        current = _unseen(_widen([start], history, mark), seen)
         ends.append(_End("normal", start))
         for _ in range(_MAX_ROUNDS):
             fresh: list[_Env] = []
-            for end in _body(body, bound(current, UNKNOWN)):
+            for end in each(current, UNKNOWN):
                 if end.kind in ("normal", "continue"):
                     ends.append(_End("normal", end.env))
                     fresh.append(end.env)
@@ -2495,7 +2597,7 @@ def _for_of(stmt: _Node, env: _Env) -> list[_End]:
                     ends.append(_End("normal", end.env))
                 else:
                     ends.append(end)
-            current = _unseen(_widen(fresh, history), seen)
+            current = _unseen(_widen(fresh, history, mark), seen)
             if not current:
                 break
         else:
@@ -2503,11 +2605,12 @@ def _for_of(stmt: _Node, env: _Env) -> list[_End]:
     return _dedupe(ends)
 
 
-def _loop(stmt: _Node, env: _Env) -> list[_End]:
+def _loop(stmt: _Node, env: _Env, own: set[str]) -> list[_End]:
     """``while (test)`` and ``for (init; test; update)``: round after round, a path leaves where
     the test may be false and runs the body (then the update) where it may be true, until no new
     state turns up. Known values run exactly (``i < 3`` three times); a name that keeps taking
-    new values (a counter of a long or unknown loop) is widened (``_widen``)."""
+    new values (a counter of a long or unknown loop) is widened (``_widen``). ``own``: the names
+    the head declares with const/let, new ones for each round (``_renew``)."""
     init, test, update, body = stmt.children
     ends: list[_End] = []
     starts = [env]
@@ -2518,9 +2621,10 @@ def _loop(stmt: _Node, env: _Env) -> list[_End]:
                 starts.append(end.env)
             else:
                 ends.append(end)
-    history: dict[str, set[str]] = {}
+    history: dict[str | _Cell, set[str]] = {}
     seen: set[str] = set()
-    current = _unseen(_widen(starts, history), seen)
+    mark = _fresh()
+    current = _unseen(_widen(_renew(starts, own), history, mark), seen)
     for _ in range(_MAX_ROUNDS):
         if not current:
             break
@@ -2545,6 +2649,7 @@ def _loop(stmt: _Node, env: _Env) -> list[_End]:
                 ends.append(_End("normal", end.env))
             else:
                 ends.append(end)
+        after = _renew(after, own)
         if update is not None:
             updated: list[_Env] = []
             for e in after:
@@ -2552,25 +2657,72 @@ def _loop(stmt: _Node, env: _Env) -> list[_End]:
                 ends += [_End("throw", t) for t in thrown]
                 updated += [e2 for e2, _ in out]
             after = updated
-        current = _unseen(_widen(after, history), seen)
+        current = _unseen(_widen(after, history, mark), seen)
     else:
         raise Unsupported("a loop that doesn't settle")
     return _dedupe(ends)
 
 
-def _widen(envs: list[_Env], history: dict[str, set[str]]) -> list[_Env]:
+def _renew(envs: list[_Env], own: set[str]) -> list[_Env]:
+    """The envs with new cells for the names ``own`` of a loop's head, holding the same values,
+    where a function kept the ones of the round before (JavaScript makes new ones every round)."""
+    if not own or not envs:
+        return envs
+    old = {envs[0].scope[n] for n in own}
+    if not any(old & _held(e) for e in envs):
+        return envs
+    cells = _cells(own, True)
+    return [
+        replace(
+            e,
+            names={**e.names, **{cell: e.names[e.scope[n]] for n, cell in cells.items()}},
+            scope={**e.scope, **cells},
+        )
+        for e in envs
+    ]
+
+
+def _held(env: _Env) -> set[_Cell]:
+    """The cells functions somewhere in ``env`` keep."""
+    held: set[_Cell] = set()
+    seen: set[int] = set()
+    todo = list(env.names.values())
+    while todo:
+        v = todo.pop()
+        if id(v) in seen:
+            continue
+        seen.add(id(v))
+        todo += _inside(v)
+        if isinstance(v, _Fn):
+            held.update(v.scope.values())
+    return held
+
+
+def _widen(envs: list[_Env], history: dict[str | _Cell, set[str]], mark: int) -> list[_Env]:
     """The envs a loop's next round starts from, with every name that has taken more than
     ``_WIDEN_AFTER`` values at the start of a round (``history``, kept per loop) made UNKNOWN: a
     counter stops counting, a flag that is only ever true or false stays known. (A loop runs
     once per path, so the values are this path's; outputs follow the names they're written
-    from.)"""
+    from.) What functions of earlier rounds kept (cells made since ``mark``) goes once nothing
+    can call them."""
+
+    def place(e: _Env, cell: str | _Cell) -> str | _Cell:
+        # a name in sight by its spelling: its cell may be a new one each round (_renew)
+        return cell.name if isinstance(cell, _Cell) and e.scope.get(cell.name) == cell else cell
+
     for e in envs:
         for k, v in e.names.items():
-            history.setdefault(k, set()).add(repr(v))
+            history.setdefault(place(e, k), set()).add(repr(v))
     widened = []
     for e in envs:
-        wide = {k: UNKNOWN for k, v in e.names.items() if v is not UNKNOWN and len(history[k]) > _WIDEN_AFTER}
-        widened.append(_Env({**e.names, **wide}, e.outputs, e.failed, e.asked, e.reason) if wide else e)
+        wide = {
+            k: UNKNOWN
+            for k, v in e.names.items()
+            if v is not UNKNOWN and len(history[place(e, k)]) > _WIDEN_AFTER
+        }
+        if wide:
+            e = replace(e, names={**e.names, **wide})
+        widened.append(_leave(e, e.scope, mark))
     return widened
 
 
@@ -2654,21 +2806,15 @@ def _object_rest(value: object, taken: set[object]) -> object:
 # --- files of the repository (require) -------------------------------------------------------------
 
 
-class _Marker:
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-    def __repr__(self) -> str:
-        return self.name
-
-
 _MODULE, _EXPORTS = _Marker("module"), _Marker("exports")  # a required file's own globals
 _EXPORTED = "\x00exports"  # the name that holds what the file exports so far
-_NOT_FOLLOWED = _Marker("not followed")
+_LOADED = _Marker("loaded")  # ... once the file has loaded (its exports are in a cell of _MODULES)
 _WORKSPACE = "\x02workspace"  # process.env.GITHUB_WORKSPACE: the repository's root
 _READ: list[Callable[[str], str | None] | None] = [None]
-_MODULES: dict[str, object] = {}  # path -> exports, or _LOADING while its top level runs
-_LOADING = _Marker("loading")
+# path -> (the cell of its exports, every value the file's functions can see after loading), or
+# None while its top level runs
+_MODULES: dict[str, tuple[_Cell, dict[str | _Cell, object]] | None] = {}
+_PINNED: set[_Cell] = set()  # cells of required files: a second require sees them, so they stay
 _HOME: list[str] = [""]  # the folder relative requires start from (the root in the workflow)
 _EXTENSIONS = ("", ".js")
 
@@ -2705,34 +2851,46 @@ def required(text: str, home: str = "") -> list[str]:
     return list(dict.fromkeys(paths))
 
 
-def _require(spec: str) -> object:
-    """What ``require(spec)`` gives for a file of the repository; _NOT_FOLLOWED for a package,
-    a file that isn't there or no reader."""
+def _require(spec: str, env: _Env) -> tuple[_Env, object] | None:
+    """What ``require(spec)`` gives for a file of the repository, with the env that has the
+    file's names in it; None for a package, a file that isn't there or no reader."""
     read = _READ[0]
     path = resolve(spec, _HOME[-1])
     if read is None or path is None:
-        return _NOT_FOLLOWED
+        return None
     for name in (path + ext for ext in _EXTENSIONS):
-        if name in _MODULES:
-            if _MODULES[name] is _LOADING:
-                raise Unsupported("a require cycle")
-            return _MODULES[name]
-        text = read(name)
-        if text is not None:
-            _MODULES[name] = _LOADING  # a cycle: Unsupported now, not a RecursionError later
+        if name not in _MODULES:
+            text = read(name)
+            if text is None:
+                continue
+            _MODULES[name] = None  # a cycle: Unsupported now, not a RecursionError later
             _MODULES[name] = _load(name, text)
-            return _MODULES[name]
-    return _NOT_FOLLOWED
+        loaded = _MODULES[name]
+        if loaded is None:
+            raise Unsupported("a require cycle")
+        cell, names = loaded
+        if cell in env.names:
+            return env, env.names[cell]  # loaded before on this path: as it is now
+        # The file was run once, on its own. What else it read (a file it requires, a global)
+        # must be the same here.
+        if any(c in env.names and repr(env.names[c]) != repr(v) for c, v in names.items()):
+            raise Unsupported("a required file that sees something changed")
+        return replace(env, names={**env.names, **names}), names[cell]
+    return None
 
 
-def _load(path: str, text: str) -> object:
+def _load(path: str, text: str) -> tuple[_Cell, dict[str | _Cell, object]]:
     """Runs a file's top level (``module``/``exports`` its own; a path that throws is left out:
-    the file is taken to load) and gives what it exports. Its functions keep the file's names."""
-    home = posixpath.dirname(path)
-    _HOME.append(home)
+    the file is taken to load) and gives the cell with what it exports and every value it leaves.
+    Its functions keep the file's names."""
+    mark = _fresh()
+    _HOME.append(posixpath.dirname(path))
     try:
         program = _program(text)
-        env = _Env({"module": _MODULE, "exports": _EXPORTS, _EXPORTED: {}}, {}, False, False)
+        env = _Env({}, {}, False, False).opened(_cells({"module"}), _MODULE)
+        env = env.opened(_cells({"exports"}), _EXPORTS).opened(_cells({_EXPORTED}), {})
+        exported = env.scope[_EXPORTED]
+        env = _enter(env, {"module", "exports"}, program)
         ends = [end for end in _block(program, [env]) if end.kind != "throw"]
     finally:
         _HOME.pop()
@@ -2741,17 +2899,22 @@ def _load(path: str, text: str) -> object:
         for end in ends
     ):
         raise Unsupported("a required file that doesn't just load")
-    exported = {repr(end.env.names[_EXPORTED]) for end in ends}
-    if len(exported) > 1:
+    if len({repr(end.env.names[exported]) for end in ends}) > 1:
         raise Unsupported("a required file that exports different things")
-    names = ends[0].env.names
-    exports = names[_EXPORTED]
-    scope = {k: v for k, v in names.items() if k not in ("module", "exports", _EXPORTED)}
-    members = exports.values() if isinstance(exports, dict) else ()
-    for fn in (exports, *members, *scope.values()):
-        if isinstance(fn, _Fn) and fn.scope is None:
-            fn.scope, fn.home = scope, home
-    return exports
+    exports = ends[0].env.names[exported]
+    lefts = [_leave(end.env, {_EXPORTED: exported}, mark).names for end in ends]
+    names: dict[str | _Cell, object] = {}
+    for c in dict.fromkeys(c for left in lefts for c in left):
+        same = len({repr(left.get(c, UNKNOWN)) for left in lefts}) == 1
+        names[c] = lefts[0].get(c, UNKNOWN) if same else UNKNOWN  # it depends on the path the file took
+    for other in _MODULES.values():
+        if other is not None and any(c in names and repr(names[c]) != repr(v) for c, v in other[1].items()):
+            raise Unsupported("a required file that changes another one")
+    names[exported] = _LOADED
+    cell = _cells({_EXPORTED})[_EXPORTED]
+    names[cell] = exports
+    _PINNED.update(c for c in names if isinstance(c, _Cell))
+    return cell, names
 
 
 @lru_cache(maxsize=64)
@@ -2762,9 +2925,11 @@ def _program(text: str) -> list[_Node]:
 
 def _export(env: _Env, keys: list[str], value: object) -> _Env:
     """``module.exports = v`` (no keys) or ``exports.x = v`` / ``module.exports.x = v``."""
+    if env.get(_EXPORTED) is _LOADED:
+        raise Unsupported("an export written after the file loaded")
     if not keys:
         return env.with_name(_EXPORTED, value)
-    current = env.names[_EXPORTED]
+    current = env.get(_EXPORTED)
     if len(keys) > 1 or not isinstance(current, dict):
         raise Unsupported("an export not followed")
     return env.with_name(_EXPORTED, {**current, keys[0]: value})
@@ -2774,7 +2939,7 @@ def _own_method(callee: _Node, env: _Env) -> bool:
     """``obj.f(...)`` where ``obj`` is an object of the script's own holding a function (``lib.check``
     from a required file)."""
     path = _callee_path(callee) if callee.kind == "member" else None
-    if not path or not isinstance(env.names.get(path[0]), dict):
+    if not path or not isinstance(env.get(path[0]), dict):
         return False
     try:
         out, thrown = _eval(callee, env)
