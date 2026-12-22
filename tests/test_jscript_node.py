@@ -72,6 +72,8 @@ SCRIPTS = [
     # Two paths that differ only in which names see the same object.
     "const o = { ok: false }\nlet p\nif (context.payload.flag) p = o\nelse p = { ok: false }\n"
     "p.ok = true\nif (!o.ok) core.setFailed('no')",
+    "const o = { ok: false }\nlet p\nif (context.payload.flag) p = { ok: false }\nelse p = o\n"
+    "p.ok = true\nif (!o.ok) core.setFailed('no')",
     # What may throw.
     "let ok = false\ntry { null.map(x => x) } catch { ok = true }\nif (!ok) core.setFailed('no')",
     "let ok = false\ntry { [].set() } catch { ok = true }\nif (!ok) core.setFailed('no')",

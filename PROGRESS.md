@@ -16,7 +16,7 @@ Done:
   `?.`, `_shape` (states compared with who shares what), `process.exit` codes, properties and
   operators as JavaScript has them.
 - `scripts/differential.py` and `differential.js`: the random scripts. `tests/test_jscript_node.py`:
-  1,500 of them (seed 1) in the tests, and 33 written by hand.
+  1,500 of them (seed 1) in the tests, and 34 written by hand.
 - A regex after `=>`, a comparison or an operator (`_regex_may_start`): of what stopped scripts in
   the corpus, the cheapest to follow (it was in about 40 of the 337 steps given up on then).
 - A budget of 100,000 expressions per script (one in the corpus took 270 s on v0.46.0).
