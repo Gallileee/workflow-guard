@@ -1378,18 +1378,126 @@ def test_permission_checks_with_an_inner_name_of_the_same_spelling(script):
 
 
 @pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # A block (or a parameter) that hides a name where the function is called changes nothing.
+        ("let ok = false\nfunction allow() { ok = true }\n"
+         "{ const ok = 1\n  allow() }\nif (!ok) core.setFailed('x')", False),
+        ("const level = 'admin'\nconst ok = () => level === 'admin'\n"
+         "{ const level = 'read'\n  if (!ok()) core.setFailed('x') }", False),
+        ("const level = 'read'\nconst ok = () => level === 'admin'\n"
+         "function check(level) { if (!ok()) core.setFailed(level) }\ncheck('admin')", True),
+        ("let n = 0\nconst bump = () => { n++ }\nfunction f() { let n = 5\n  bump()\n  return n }\n"
+         "if (f() === 5 && n === 1) core.setFailed('x')", True),
+        # A callee doesn't see its caller's own names, and doesn't write them.
+        ("let r = 'outer'\nfunction inner() { r = 'inner' }\nfunction outer() { var r = 'mine'\n  inner()\n"
+         "  return r }\nif (outer() === 'mine' && r === 'inner') core.setFailed('x')", True),
+        # A function keeps the names of the call that made it, one set per call.
+        ("const is = want => got => got === want\nconst admin = is('admin'), read = is('read')\n"
+         "if (!admin('read') && read('read') && admin('admin')) core.setFailed('x')", True),
+        ("function counter() { let n = 0\n  return () => ++n }\nconst a = counter(), b = counter()\n"
+         "a()\na()\nif (a() === 3 && b() === 1) core.setFailed('x')", True),
+        ("function make() { const o = { n: 0 }\n  return { add: () => { o.n++ }, get: () => o.n } }\n"
+         "const c = make()\nc.add()\nif (c.get() === 1) core.setFailed('x')", True),
+        ("let get\n{ const v = 'in'\n  get = () => v }\nconst v = 'out'\n"
+         "if (get() === 'in') core.setFailed('x')", True),
+        # Every round of a loop has its own const/let; a var is one for the whole function.
+        ("const fs = []\nfor (const x of ['a', 'b']) fs.push(() => x)\n"
+         "if (fs[0]() === 'a' && fs[1]() === 'b') core.setFailed('x')", True),
+        ("const fs = []\nfor (let i = 0; i < 2; i++) fs.push(() => i)\n"
+         "if (fs[0]() === 0 && fs[1]() === 1) core.setFailed('x')", True),
+        ("const fs = []\nfor (var i = 0; i < 2; i++) fs.push(() => i)\n"
+         "if (fs[0]() === 2) core.setFailed('x')", True),
+        # Declarations count for the whole function: a later one, a var in a block.
+        ("const f = () => later\nconst later = 'yes'\nif (f() === 'yes') core.setFailed('x')", True),
+        ("var v = 'outer'\nfunction f() { if (false) { var v = 1 }\n  return v }\n"
+         "if (f() === undefined) core.setFailed('x')", True),
+        ("var v = 1\nvar v\nif (v === 1) core.setFailed('x')", True),
+        # A const/let before its declaration ran throws, read or written; so does writing a const.
+        ("const f = () => { late = 1 }\ntry { f()\n  core.setFailed('x') } catch {}\nlet late = 0", False),
+        ("const f = () => late\ntry { f()\n  core.setFailed('x') } catch {}\nlet late = 0", False),
+        ("const c = 1\ntry { c = 2\n  core.setFailed('x') } catch {}", False),
+        ("const c = 1\nc = 2", True),
+        # A function expression's own name is only its body's, which can't change it.
+        ("const f = function g(n) { return n ? g(false) : 'end' }\nif (f(true) === 'end') core.setFailed('x')",
+         True),
+        ("const f = function g() { g = 1\n  return g }\nif (f() !== 1) core.setFailed('x')", True),
+        # Handlers and callbacks.
+        ("let who = 'none'\nconst set = v => { who = v }\n"
+         "['a'].forEach(who => set(who))\nif (who === 'a') core.setFailed('x')", True),
+        ("let e = 'outer'\nconst read = () => e\ntry { null.x } catch (e) { if (read() === 'outer') "
+         "core.setFailed('x') }", True),
+    ],
+)  # fmt: skip
+def test_functions_see_the_names_where_they_were_written(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
+
+
+@pytest.mark.parametrize(
+    ("script", "fails"),
+    [
+        # The value writes the same object: neither write is lost.
+        ("const o = {}\no.x = (o.y = 1, 2)\nif (o.x === 2 && o.y === 1) core.setFailed('x')", True),
+        ("const o = { a: {} }\no.a.x = (o.a.y = 1, 2)\nif (o.a.x === 2 && o.a.y === 1) core.setFailed('x')",
+         True),
+        ("const s = {}\nconst level = () => { s.asked = true\n  return 'read' }\ns.level = level()\n"
+         "if (s.asked && s.level === 'read') core.setFailed('x')", True),
+        ("const a = [1, 2]\na.push(a.pop())\nif (a.length === 2 && a[1] === 2) core.setFailed('x')", True),
+        # The value puts another object there: the write goes to the one before it.
+        ("let o = {}\no.x = (o = { y: 1 }, 2)\nif (o.x === undefined) core.setFailed('x')", True),
+        ("let o = {}\nlet p\no.x = (p = o, o = {}, p.y = 1, 2)\nif (p.x === undefined) core.setFailed('x')",
+         False),
+        ("const o = { a: {} }\nlet old\no.a.x = (old = o.a, o.a = {}, 2)\n"
+         "if (old.x === undefined) core.setFailed('x')", False),
+    ],
+)  # fmt: skip
+def test_a_write_whose_value_writes_the_same_object(script, fails):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is fails
+
+
+@pytest.mark.parametrize(
     "script",
     [
-        # A function written outside the block would write (or read) the block's own name:
-        # functions run with the caller's names, so this isn't followed rather than decided wrong.
-        "let ok = false\nfunction allow() { ok = true }\n"
-        "{ const ok = 1\n  allow() }\nif (!ok) core.setFailed('x')",
-        "const level = 'admin'\nconst ok = () => level === 'admin'\n"
-        "{ const level = 'read'\n  if (!ok()) core.setFailed('x') }",
+        # Helpers whose names a caller reuses.
+        API + "let allowed = false\nconst grant = () => { allowed = true }\n"
+        "for (const allowed of ['admin', 'write']) if (data.permission === allowed) grant()\n"
+        "if (!allowed) core.setFailed('no')",
+        API + "const oneOf = levels => level => levels.includes(level)\n"
+        "const canWrite = oneOf(['admin', 'write'])\nif (!canWrite(data.permission)) core.setFailed('no')",
+        "const state = { asked: false }\nasync function level() {\n  state.asked = true\n  try {\n"
+        + API
+        + "    return data.permission\n  } catch { return 'none' }\n}\nstate.level = await level()\n"
+        "if (state.asked && state.level !== 'admin') core.setFailed('no')",
     ],
 )
-def test_a_function_called_where_a_block_hides_a_name_it_uses_is_not_followed(script):
+def test_permission_checks_with_functions_that_keep_their_names(script):
+    r = result(script)
+    assert r is not None and (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # Which `f` the block's function statement is, for the code around it, isn't followed.
+        "let f = () => 1\n{ function f() { return 2 } }\nif (f() === 2) core.setFailed('x')",
+        "function g(f) { if (true) { function f() {} }\n  return f }\nif (g(1) !== 1) core.setFailed('x')",
+        "{ let f = 1\n  { function f() {} } }\nif (f) core.setFailed('x')",
+    ],
+)
+def test_a_function_statement_in_a_block_that_reuses_a_name_is_not_followed(script):
     assert run(script, {}, "NONE") is None
+
+
+def test_functions_kept_in_a_loop_over_an_unknown_list_settle():
+    script = (
+        "const jobs = []\nlet last = 'none'\nfor (const file of context.payload.files) {\n"
+        "  const name = file.name\n  jobs.push(() => name)\n  last = 'some'\n}\n"
+        "if (last === 'none' || last === 'some') core.setFailed('x')"
+    )
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is True
 
 
 def test_a_function_written_inside_the_block_sees_its_names():

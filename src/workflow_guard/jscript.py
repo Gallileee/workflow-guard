@@ -61,10 +61,9 @@ import math
 import operator
 import posixpath
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import NamedTuple
 
 from .conditions import STRANGER, UNKNOWN
 
@@ -881,17 +880,27 @@ def _fresh() -> int:
     return _LAST[0]
 
 
-class _Cell(NamedTuple):
+class _Cell:
     """Where one declared name keeps its value: each run of a block or a function makes new ones,
-    so two names of the same spelling never share one."""
+    so two names of the same spelling never share one (cells compare by identity)."""
 
-    name: str
-    number: int
-    lexical: bool  # const, let or a catch name (not var, a parameter or a function statement)
+    __slots__ = ("label", "name", "number", "word")
+
+    def __init__(self, name: str, word: str) -> None:
+        self.name, self.number = name, _fresh()
+        # const, let (a catch name too), var (a parameter or a function statement too), or self:
+        # a function expression's own name
+        self.word = word
+        self.label = f"{name}#{self.number}"
+
+    def __str__(self) -> str:
+        return self.label
 
 
-def _cells(names: set[str], lexical: bool = False) -> dict[str, _Cell]:
-    return {n: _Cell(n, _fresh(), lexical) for n in sorted(names)}
+def _cells(names: Iterable[str], word: str = "var") -> dict[str, _Cell]:
+    """New cells for ``names``, declared with ``word`` (or, in a dict, each with its own)."""
+    words = names if isinstance(names, dict) else dict.fromkeys(sorted(names), word)
+    return {n: _Cell(n, w) for n, w in words.items()}
 
 
 @dataclass
@@ -1529,16 +1538,29 @@ def _promised(node: _Node, env: _Env) -> Values:
     return out, thrown
 
 
-def _keep(node: _Node, env: _Env, name: str) -> Values:
-    """``name = node`` for a promise worth keeping: the name holds it."""
-    out, thrown = _promised(node, env)
-    return [(e.with_name(name, p), p) for e, p in out], thrown
+def _rebind(name: str, assigned: list[tuple[_Env, object]]) -> Values:
+    """``name = value`` on each path: throws for a const, and may for a let that hasn't run yet
+    (like reading it)."""
+    values: list[tuple[_Env, object]] = []
+    thrown: list[_Env] = []
+    for e, v in assigned:
+        cell = e.scope.get(name)
+        if cell is not None and cell.word == "self":
+            values.append((e, v))  # a function expression's own name: the write does nothing
+            continue
+        if cell is not None and (cell.word == "const" or e.names.get(cell) is _UNSET):
+            thrown.append(e)
+        if cell is None or cell.word != "const":
+            values.append((e.with_name(name, v), v))
+    return values, thrown
 
 
 def _assign(node: _Node, env: _Env) -> Values:
     target, value = node.children
     if node.value == "=" and target.kind == "name" and _kept(value, env):
-        return _keep(value, env, str(target.value))
+        out, thrown = _promised(value, env)
+        values, refused = _rebind(str(target.value), out)
+        return values, thrown + refused
     path = _callee_path(target)
     if target.kind in ("member", "index") and not (
         path
@@ -1550,7 +1572,8 @@ def _assign(node: _Node, env: _Env) -> Values:
     if node.value != "=":
         out = [(e, UNKNOWN) for e, _ in out]
     if target.kind == "name":
-        return [(e.with_name(str(target.value), v), v) for e, v in out], thrown
+        values, refused = _rebind(str(target.value), out)
+        return values, thrown + refused
     if path and len(path) >= 2:
         return [(_export(e, path[2:] if path[0] == "module" else path[1:], v), v) for e, v in out], thrown
     raise Unsupported("assignment target")
@@ -1810,10 +1833,10 @@ def _enter(env: _Env, params: set[str], body: list[_Node]) -> _Env:
     file starts: every name it declares is there, ``var`` undefined, ``const``/``let`` unset."""
     hoisted, nested = _hoisted(body)
     lexical = _declared(body)
-    if nested & (params | lexical):
+    if nested & (params | set(lexical)):
         raise Unsupported("a function statement in a block with the name of another")
     env = env.opened(_cells(hoisted - params), UNDEFINED)
-    return env.opened(_cells(lexical, True), _UNSET)
+    return env.opened(_cells(lexical), _UNSET)
 
 
 def _leave(env: _Env, scope: dict[str, _Cell], mark: int, value: object = None) -> _Env:
@@ -1873,7 +1896,7 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
         params = set(_names(fn.params))
         inner = replace(env, scope=fn.scope)
         if fn.name is not None:
-            inner = inner.opened(_cells({fn.name}), fn)
+            inner = inner.opened(_cells({fn.name}, "self"), fn)
         try:
             inner = _bind(fn.params, list(args), inner.opened(_cells(params), UNKNOWN))
         except _Throw:
@@ -2382,6 +2405,8 @@ def _exit(node: _Node, env: _Env) -> list[_End] | None:
 
 
 def _dedupe(ends: list[_End]) -> list[_End]:
+    if len(ends) < 2:
+        return list(ends)  # nothing to compare (the most common case, and keys are slow)
     seen, out = set(), []
     for end in ends:
         key = (end.kind, end.env.key(), repr(end.value))
@@ -2399,7 +2424,7 @@ def _block(body: list[_Node], envs: list[_Env]) -> list[_End]:
     for stmt in body:
         if stmt.kind == "fundecl":
             name = str(stmt.value)
-            if any((cell := e.scope.get(name)) is None or cell.lexical for e in current):
+            if any((cell := e.scope.get(name)) is None or cell.word != "var" for e in current):
                 raise Unsupported("a function statement in a block with the name of another")
             current = [e.with_name(name, _Fn(stmt, e)) for e in current]
     for stmt in body:
@@ -2416,16 +2441,17 @@ def _block(body: list[_Node], envs: list[_Env]) -> list[_End]:
     return _dedupe(ends + [_End("normal", e) for e in current])
 
 
-def _declared(body: list[_Node]) -> set[str]:
+def _declared(body: list[_Node]) -> dict[str, str]:
     """The names a block declares with ``const``/``let`` itself (not the ones of blocks or
-    functions inside it): they are the block's own (``var`` and function statements aren't)."""
-    names: set[str] = set()
+    functions inside it), each with that word: they are the block's own (``var`` and function
+    statements aren't)."""
+    names: dict[str, str] = {}
     for stmt in body:
         if stmt.kind != "block":
             continue
         for decl in stmt.value:  # type: ignore[union-attr]
             if decl.kind == "declare" and decl.children[1] != "var":
-                names.update(_names(decl.children[0]))
+                names.update(dict.fromkeys(_names(decl.children[0]), decl.children[1]))
     return names
 
 
@@ -2434,12 +2460,12 @@ def _body(body: list[_Node], envs: list[_Env]) -> list[_End]:
     return _scoped(_declared(body), envs, lambda inner: _block(body, inner))
 
 
-def _scoped(names: set[str], envs: list[_Env], run: Callable[[list[_Env]], list[_End]]) -> list[_End]:
+def _scoped(names: dict[str, str], envs: list[_Env], run: Callable[[list[_Env]], list[_End]]) -> list[_End]:
     """``run`` with ``names`` its own (new cells): the outer ones of the same spelling are out of
     sight, not gone, and in sight again however ``run`` ends."""
     if not names or not envs:
         return run(envs)
-    mark, cells, scope = _fresh(), _cells(names, True), envs[0].scope
+    mark, cells, scope = _fresh(), _cells(names), envs[0].scope
     ends = run([e.opened(cells, _UNSET) for e in envs])
     return _dedupe([_End(end.kind, _leave(end.env, scope, mark, end.value), end.value) for end in ends])
 
@@ -2462,11 +2488,11 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         return [_End(kind, env)]
     if kind == "forof":
         word = stmt.children[2]
-        own = set() if word == "var" else set(_names(stmt.value))  # type: ignore[arg-type]
+        own = {} if word == "var" else dict.fromkeys(_names(stmt.value), word)  # type: ignore[arg-type]
         return _scoped(own, [env], lambda envs: _for_of(stmt, envs[0], own))
     if kind == "loop":
         init = stmt.children[0]
-        own = _declared([init]) if init is not None and init.kind == "block" else set()
+        own = _declared([init]) if init is not None and init.kind == "block" else {}
         return _scoped(own, [env], lambda envs: _loop(stmt, envs[0], own))
     if kind == "expr":
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
@@ -2478,8 +2504,9 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
                 return [_End("normal", env)]  # undefined since the function started, or as it is
             return [_End("normal", _bind(target, UNDEFINED, env))]
         if target.kind == "name" and _kept(stmt.value, env):  # type: ignore[arg-type]
-            kept, thrown = _keep(stmt.value, env, str(target.value))  # type: ignore[arg-type]
-            return [_End("throw", e) for e in thrown] + [_End("normal", e) for e, _ in kept]
+            kept, thrown = _promised(stmt.value, env)  # type: ignore[arg-type]
+            ends = [_End("throw", e) for e in thrown]
+            return ends + [_End("normal", _bind(target, p, e)) for e, p in kept]
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
         ends = [_End("throw", e) for e in thrown]
         for e, v in out:
@@ -2513,7 +2540,7 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         if handler is not None:
             caught = [end.env for end in ends if end.kind == "throw"]
             ends = [end for end in ends if end.kind != "throw"]
-            own = _declared(handler) | ({str(name)} if name else set())
+            own = _declared(handler) | ({str(name): "let"} if name else {})
             for e in caught:
                 e, reason = e.caught()
                 # the catch name is the handler's, like its own const/let
@@ -2541,7 +2568,7 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
     raise Unsupported(kind)
 
 
-def _for_of(stmt: _Node, env: _Env, own: set[str]) -> list[_End]:
+def _for_of(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
     """``for (const x of items)``: once per element of a known list; otherwise round after
     round with ``x`` unknown until no new state turns up (the loop may end before any round).
     Each round has its own ``x`` (``own``: the names the head declares with const/let)."""
@@ -2605,7 +2632,7 @@ def _for_of(stmt: _Node, env: _Env, own: set[str]) -> list[_End]:
     return _dedupe(ends)
 
 
-def _loop(stmt: _Node, env: _Env, own: set[str]) -> list[_End]:
+def _loop(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
     """``while (test)`` and ``for (init; test; update)``: round after round, a path leaves where
     the test may be false and runs the body (then the update) where it may be true, until no new
     state turns up. Known values run exactly (``i < 3`` three times); a name that keeps taking
@@ -2663,7 +2690,7 @@ def _loop(stmt: _Node, env: _Env, own: set[str]) -> list[_End]:
     return _dedupe(ends)
 
 
-def _renew(envs: list[_Env], own: set[str]) -> list[_Env]:
+def _renew(envs: list[_Env], own: dict[str, str]) -> list[_Env]:
     """The envs with new cells for the names ``own`` of a loop's head, holding the same values,
     where a function kept the ones of the round before (JavaScript makes new ones every round)."""
     if not own or not envs:
@@ -2671,7 +2698,7 @@ def _renew(envs: list[_Env], own: set[str]) -> list[_Env]:
     old = {envs[0].scope[n] for n in own}
     if not any(old & _held(e) for e in envs):
         return envs
-    cells = _cells(own, True)
+    cells = _cells(own)
     return [
         replace(
             e,
@@ -2708,7 +2735,7 @@ def _widen(envs: list[_Env], history: dict[str | _Cell, set[str]], mark: int) ->
 
     def place(e: _Env, cell: str | _Cell) -> str | _Cell:
         # a name in sight by its spelling: its cell may be a new one each round (_renew)
-        return cell.name if isinstance(cell, _Cell) and e.scope.get(cell.name) == cell else cell
+        return cell.name if isinstance(cell, _Cell) and e.scope.get(cell.name) is cell else cell
 
     for e in envs:
         for k, v in e.names.items():
