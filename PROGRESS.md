@@ -1,5 +1,45 @@
 # Progress log
 
+## 2026-12-22: lexical scope for functions in jscript
+
+Why: next steps 2 and 3 of the entry below. Functions ran with the caller's names: a check made
+by a function that returns a function read as letting a stranger through, and a helper called
+where a block hides a name it uses made the script unknown.
+
+Acceptance criteria: docs/plans/2026-12-22-lexical-scope.md.
+
+Done:
+- `jscript.py`: `_Cell` (one per declaration and run of its block or function), `_Env.names` by
+  cell with `_Env.scope` for what is in sight, `_Fn` keeps its scope, `_enter`/`_leave`
+  (declarations at the start, unreachable cells dropped at the end), `_renew` (new cells per
+  round of a classic loop), `_rebind` (const, let before its declaration). The hidden slots of
+  v0.44.0 are gone. Required files: their cells join the path's env (`_require`, `_load`).
+- `_COPIES`/`_origin`/`_current`: copies of an object count as the same object, so a write whose
+  value writes the same object keeps both.
+- `_call_value`: `make().run()` is followed.
+- Tests: 49 more (1719 in total); 40 of the tests in the two jscript files fail on main.
+- README, CHANGELOG v0.46.0 (and the v0.45.0 heading dated), version 0.46.0.
+
+What the corpus showed: findings identical to main (4602 lines, 0 diff, 0 crashes). `run` on each
+of its 2,028 github-script steps: 2 differ, both from "too many paths" to a result that doesn't
+fail the step.
+
+Random scripts run in the evaluator and in Node found the const and before-declaration writes.
+After the fix: no script where the evaluator says "fails" and Node passes, and no outputs that
+differ, in the 8,144 scripts compared (of 18,000 made; the rest don't parse, don't end or aren't
+followed). The generator isn't in the repo.
+
+Mutation checks: 24 mutants, all killed (4 survived at first: tests added).
+
+Next steps:
+1. A callback given to a call that isn't followed (`core.group('x', async () => { ok = true })`)
+   is taken as never called. If the check depends on what it writes, the step can look like it
+   always fails: make the names it writes unknown, or follow `core.group`.
+2. A Map or Set under two names: `set` through one leaves the other as it was.
+3. An object read into a list or an argument before a later part of the same expression writes
+   it (`[o, (o.x = 1, 2)]`) keeps the old version.
+4. The 3 "too many paths" steps (one asks the permission API, in a reusable workflow).
+
 ## 2026-12-21 (scheduled run): array writes and `delete` in jscript
 
 Why: next step 2 of the entry below, and a real false finding. A check that collects reasons in
