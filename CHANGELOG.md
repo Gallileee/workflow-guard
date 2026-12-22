@@ -4,7 +4,48 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.45.0 — WG010: array writes and `delete` in github-script checks
+## v0.46.0 — WG010: functions see the names where they were written in github-script checks
+
+### A helper is followed wherever it's called from
+
+The evaluator of github-script checks ran a function with the names of the place it was called
+from. When a block there hid a name the function uses, the script wasn't followed at all, and a
+function returned by another one lost what it had kept:
+
+```js
+const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: context.actor })
+const oneOf = levels => level => levels.includes(level)
+const canWrite = oneOf(['admin', 'write'])
+if (!canWrite(data.permission)) core.setFailed('no')
+```
+
+`levels` was gone when `canWrite` ran, so this check, which stops everyone who can't write, was
+reported as letting a stranger through.
+
+Now a function sees the names in sight where it was written, as in JavaScript. A block, a
+parameter or a loop that reuses a name at the call changes nothing; each call and each round of
+a loop has names of its own, and a function that outlives them keeps them. The functions of a
+`require`d file share the file's names, and what they write there stays for the next call
+(before, it was lost after each one). A function expression sees its own name.
+
+Also followed now:
+
+- A write whose value writes the same object (`state.level = await ask()`, where `ask` sets
+  `state.asked`): both writes stay. Before, the outer one was lost. `a.push(a.pop())` too.
+- Writing a `const`, or using a `let`/`const` before its declaration ran, throws.
+- `var x` without a value leaves `x` as it is, and a `var` is `undefined` before it's set.
+- A method of what a call gives (`make().run()`): the call and the method run. Before, neither
+  did, and what they change was missed.
+
+Not followed (the step's text decides): a function statement in a block with the name of a
+parameter or a `const`/`let` around it, an export written after its file loaded, and a required
+file whose loading changes another one's state or depends on state changed since.
+
+On the corpus of 654 public workflow files the findings are the same as v0.45.0. Two of the
+2,028 github-script steps in it that were given up on ("too many paths") are now followed:
+names nothing can reach any more are dropped, so more paths turn out equal.
+
+## v0.45.0 — WG010: array writes and `delete` in github-script checks (2026-12-21)
 
 ### A check that collects what's wrong in an array is followed
 

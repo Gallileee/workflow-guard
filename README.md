@@ -414,7 +414,11 @@ be read or parsed, or bad arguments.
   so `return false` is the text `false`, which is true in an `if:`). A github-script that looks
   at who commented without the API (`if (author_association !== 'OWNER') core.setFailed(...)`)
   is a check the same way. Functions (`function f(a, b = 1)`, `async function`, arrow
-  functions) run where they're called, with their own parameters and declarations;
+  functions) run where they're called, with their own parameters and declarations and the names
+  in sight where they were written: a name hidden at the call changes nothing, and a function
+  returned from another one (`const is = want => got => got === want`) or kept in a loop has the
+  names of that call or round. Writing a `const`, or using a `let`/`const` before its
+  declaration ran, throws;
   `.some`/`.every`/`.find`/`.findIndex`/`.filter`/`.map`/`.forEach` call their callback for each
   element of a known list (on an unknown one: zero or one call, and an unknown result);
   `for (const x of list)` runs once per element of a known list, and round after round on an
@@ -445,8 +449,8 @@ be read or parsed, or bad arguments.
   `` require(`${process.env.GITHUB_WORKSPACE}/...`) ``) is read from the repository being
   checked and followed: its top level runs with its own `module`/`exports`, and what it exports
   (`module.exports = async ({ github, context, core }) => {...}`, `exports.check = ...`,
-  `module.exports = { check }`) is what `require` gives; its functions see the file's own names
-  and `require` from its folder. Only files inside the repository are read (at most 256 kB
+  `module.exports = { check }`) is what `require` gives; its functions see the file's own names,
+  what they write there stays for the next call, and they `require` from its folder. Only files inside the repository are read (at most 256 kB
   each). `while (...)` and `for (init; test; update)` loops run round after round while the
   test may hold (a counter `i < 3` exactly three times; a name that keeps changing, like the
   counter of a long or unknown loop, becomes unknown after 8 values), with `++`/`--` and `<`,
@@ -650,7 +654,7 @@ CHANGELOG.md.
   association only in the forms `shell.py` follows (no `eval` or heredocs). A script that asks the
   permission API and that the evaluator can't follow (a heredoc, `eval`, `$(...)` that doesn't start with a function, a check of another
   user's permission, `env:` from the job or workflow) still counts when it has an `exit 1`
-  anywhere (a guess from its text), and so does a github-script with a `do...while` or `for...in` loop, `switch`, a class or a pattern on the left of an assignment (`core.setFailed`, `throw` or `process.exit(1)` in its text). In a github-script a promise is kept only in a plain name (by `const`/`let`/`var` or by `=`) or an object's property (by `=`), not by `+=`-style operators or by a pattern; a write past an array's end or to its `length`, `delete` of an array's element, spread arguments to `push` and the in-place array methods other than `push`/`unshift`/`pop`/`shift` make the names that see that array unknown, `delete` of a plain name makes the script unknown, `++` on a computed key (`o[f()]++`) isn't either, a function written outside a block and called inside it while the block hides a name the function uses makes the script unknown (functions run with the caller's names), and an object passed to a call that isn't followed is taken as left unchanged, and one that rejects and is never handled isn't taken as failing the step (whether Node then crashes depends on timing, so the step is reported); a function that isn't `async` but returns an API call's promise throws instead of rejecting. A check that may be skipped covers a later step only when that step's `if:` repeats its condition word for word (as parsed); a condition that implies it in another way (`x == 'a'` for `x != 'b'`) isn't seen. A pull request's ref saved
+  anywhere (a guess from its text), and so does a github-script with a `do...while` or `for...in` loop, `switch`, a class or a pattern on the left of an assignment (`core.setFailed`, `throw` or `process.exit(1)` in its text). In a github-script a promise is kept only in a plain name (by `const`/`let`/`var` or by `=`) or an object's property (by `=`), not by `+=`-style operators or by a pattern; a write past an array's end or to its `length`, `delete` of an array's element, spread arguments to `push` and the in-place array methods other than `push`/`unshift`/`pop`/`shift` make the names that see that array unknown, `delete` of a plain name makes the script unknown, `++` on a computed key (`o[f()]++`) isn't either, a function statement in a block with the name of a parameter or a `const`/`let` around it makes the script unknown, and so does an export written after its file loaded; an object or a callback passed to a call that isn't followed is taken as left unchanged or never called (`core.group('x', async () => { ok = true })` leaves `ok` as it was), a Map or Set changed through one name is taken as unchanged under another, and one that rejects and is never handled isn't taken as failing the step (whether Node then crashes depends on timing, so the step is reported); a function that isn't `async` but returns an API call's promise throws instead of rejecting. A check that may be skipped covers a later step only when that step's `if:` repeats its condition word for word (as parsed); a condition that implies it in another way (`x == 'a'` for `x != 'b'`) isn't seen. A pull request's ref saved
   in a shell variable on one line and fetched on another isn't a checkout. A job output with an unknown part (`${{ github.run_id }}`)
   is unknown as a whole. Whether a script fails on a no is guessed from its text
   (`core.setFailed`, `throw`, `exit 1`, `grep -q`); a script that fails some other way
