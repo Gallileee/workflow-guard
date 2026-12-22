@@ -202,25 +202,13 @@ _PUNCT = sorted(
     key=len,
     reverse=True,
 )  # fmt: skip
+# A / after one of these starts a regex; after anything else (a value) it divides. (After ``)``,
+# as in ``if (x) /y/.test(z)``, it's taken to divide.)
 _REGEX_AFTER = {
-    "(",
-    ",",
-    "=",
-    ":",
-    "[",
-    "!",
-    "&",
-    "|",
-    "?",
-    "{",
-    "}",
-    ";",
-    "&&",
-    "||",
-    "??",
-    "return",
-    "typeof",
-}
+    "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "&&", "||", "??", "=>", "===", "!==",
+    "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "%", "...", "+=", "||=", "&&=", "??=", "return",
+    "typeof", "in", "void", "await", "throw", "else", "delete", "instanceof",
+}  # fmt: skip
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "b": "\b", "f": "\f", "v": "\v"}
 
 
@@ -276,7 +264,7 @@ def _tokens(text: str, values: Mapping[int, object]) -> list[_Token]:
             assert m is not None
             tokens.append(_Token("name", m.group(0)))
             i += len(m.group(0))
-        elif c == "/" and (not tokens or _regex_may_start(tokens[-1])):
+        elif c == "/" and (not tokens or _regex_may_start(tokens)):
             i = _skip_regex(text, i)
             tokens.append(_Token("regex", UNKNOWN))
         else:
@@ -288,10 +276,11 @@ def _tokens(text: str, values: Mapping[int, object]) -> list[_Token]:
     return tokens
 
 
-def _regex_may_start(prev: _Token) -> bool:
-    return (prev.kind == "op" and prev.value in _REGEX_AFTER) or (
-        prev.kind == "name" and prev.value in _REGEX_AFTER
-    )
+def _regex_may_start(tokens: list[_Token]) -> bool:
+    prev = tokens[-1]
+    if prev.kind == "name" and len(tokens) > 1 and tokens[-2].value in (".", "?."):
+        return False  # a property: o.in / 2
+    return prev.kind in ("op", "name") and prev.value in _REGEX_AFTER
 
 
 def _skip_regex(text: str, i: int) -> int:

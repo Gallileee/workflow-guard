@@ -186,6 +186,7 @@ class Maker:
                     f"{self.pick(scope, 'obj')}.{rng.choice(['toString', 'constructor', 'length'])}",
                     self.pick(scope, "list")
                     + rng.choice([".slice(0, 1)", ".concat([3])", ".join()", ".at(0)"]),
+                    f"{self.pick(scope, 'list')}.filter((x) => /^[a/]/i.test(x))",
                     f"('a' in {self.pick(scope, 'obj')})",
                     f"-{self.pick(scope, 'num', 'str')}",
                     f"Object.{rng.choice(['keys', 'values', 'entries'])}({self.pick(scope, 'obj')})",

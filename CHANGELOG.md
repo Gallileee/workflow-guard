@@ -54,6 +54,11 @@ known list (`[...list]`, `f(...args)`), `delete`, `clear` and `size` of a Map or
 and a `Set` of two people who may be the same one. A script that takes too long to follow is given
 up on.
 
+### Regular expressions in callbacks
+
+`lines.filter(l => /^\s*-/.test(l))` was read as a division, and the whole script was given up on.
+A regex after `=>`, a comparison or an operator is read as one now.
+
 ## v0.46.0 — WG010: functions see the names where they were written in github-script checks (2026-12-22)
 
 ### A helper is followed wherever it's called from

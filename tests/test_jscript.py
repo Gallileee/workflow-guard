@@ -1744,3 +1744,20 @@ def test_a_script_that_takes_too_long_is_given_up_on(monkeypatch):
     assert run(script, {}, "NONE") is not None
     monkeypatch.setattr("workflow_guard.jscript._MAX_WORK", 10)
     assert run(script, {}, "NONE") is None
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # A regex after =>, a comparison or an operator (before, the script was given up on).
+        "const l = ['a'].filter(x => /^\\s*[/]\\\\/i.test(x))\ncore.setFailed('no')",
+        "const same = context.actor === /x/.source\ncore.setFailed('no')",
+        "const s = 'a' + /[\"'`]/g.source\ncore.setFailed('no')",
+        # ... and a / that divides.
+        "let i = 4\nconst o = { in: 6 }\nconst a = i++ / 2, b = o.in / 3, c = (i) / 2\ncore.setFailed('/')",
+        "let a = 4, g = 2\na = a\n/2/g\ncore.setFailed('no')",
+    ],
+)
+def test_regex_or_division(script):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is True

@@ -17,16 +17,20 @@ Done:
   operators as JavaScript has them.
 - `scripts/differential.py` and `differential.js`: the random scripts. `tests/test_jscript_node.py`:
   1,500 of them (seed 1) in the tests, and 33 written by hand.
+- A regex after `=>`, a comparison or an operator (`_regex_may_start`): of what stopped scripts in
+  the corpus, the cheapest to follow (it was in about 40 of the 337 steps given up on then).
 - A budget of 100,000 expressions per script (one in the corpus took 270 s on v0.46.0).
 
 Measured: seed 1, 1,500 scripts: v0.46.0 can compare 24% and has 19 differences; now 95% and none.
-By hand, seeds 51 to 53: 75,000 scripts, 71,021 compared (95%), no difference; about 3 minutes. The
+By hand, seeds 71 to 73: 75,000 scripts, 70,999 compared (95%), no difference; a few minutes. The
 grammar has no `switch`, `class`, labels, `do...while` or `require` of a repository's file, so it
 says nothing about those. Findings on the corpus are the same (4602 lines). Of its 2,028
-github-script steps 337 are given up on (391 before); the 48 said to fail are the same.
+github-script steps 320 are given up on (391 before): 54 fewer after the first two changes, 17
+more with regexes; 7 are given up on that weren't (more paths than 64, or the budget). The 48
+said to fail are the same.
 
 Next steps:
-1. `switch` (26 of the steps given up on) and "too many paths" (177).
+1. `switch` (26 of the steps given up on) and "too many paths" (about 200).
 2. A `core` passed to code that isn't followed may set outputs nobody sees.
 
 ## 2026-12-22: lexical scope for functions in jscript
