@@ -417,6 +417,7 @@ STATEFUL = {
     "user.js": "const s = require('./s.js')\nexports.up = () => s.up()\n",
     "eager.js": "require('./s.js').up()\nexports.x = 1\n",
     "late.js": "exports.set = () => { exports.flag = true }\n",
+    "swap.js": "exports.swap = () => { module.exports = { on: true } }\n",
     "either.js": "let ok = false\nif (process.env.FORCE) ok = true\nfunction get() { return ok }\n"
     "module.exports = { get }\n",
     "names.js": "const level = 'file'\nexports.level = () => level\nexports.call = f => f()\n",
@@ -441,6 +442,7 @@ STATEFUL = {
         ),
         # A name that depends on the path the file took is unknown.
         ("if (!require('./either.js').get()) core.setFailed('x')", False),
+        ("if (require('./either.js').get()) core.setFailed('x')", False),
         # A callback of the script keeps the script's names inside the file's function.
         (
             "const { call } = require('./names.js')\nconst level = 'script'\n"
@@ -460,6 +462,7 @@ def test_state_in_a_required_file(script, fails):
         # An export written after the file loaded, a file that changes another one's state while
         # it loads, or that would load after that state changed.
         "const l = require('./late.js')\nl.set()\nif (!l.flag) core.setFailed('x')",
+        "require('./swap.js').swap()\nif (!require('./swap.js').on) core.setFailed('x')",
         "require('./eager.js')\nif (require('./s.js').get() === 0) core.setFailed('x')",
         "require('./s.js').up()\nrequire('./user.js').up()",
     ],

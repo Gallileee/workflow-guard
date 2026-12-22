@@ -1422,6 +1422,8 @@ def test_permission_checks_with_an_inner_name_of_the_same_spelling(script):
         ("const f = function g(n) { return n ? g(false) : 'end' }\n"
          "if (f(true) === 'end') core.setFailed('x')", True),
         ("const f = function g() { g = 1\n  return g }\nif (f() !== 1) core.setFailed('x')", True),
+        ("try { (() => { const v = 'in'\n  throw () => v })() } catch (f) { if (f() === 'in') "
+         "core.setFailed('x') }", True),
         # A method of what a call gives; what the call itself does counts too.
         ("let ok = false\nconst make = () => { ok = true\n  return { go: () => 'gone' } }\n"
          "if (make().go() === 'gone' && ok) core.setFailed('x')", True),
@@ -1493,10 +1495,11 @@ def test_a_function_statement_in_a_block_that_reuses_a_name_is_not_followed(scri
     assert run(script, {}, "NONE") is None
 
 
-def test_functions_kept_in_a_loop_over_an_unknown_list_settle():
+@pytest.mark.parametrize("keep", ["jobs.push(() => name)", "job = () => name"])
+def test_functions_kept_in_a_loop_over_an_unknown_list_settle(keep):
     script = (
-        "const jobs = []\nlet last = 'none'\nfor (const file of context.payload.files) {\n"
-        "  const name = file.name\n  jobs.push(() => name)\n  last = 'some'\n}\n"
+        "const jobs = []\nlet job\nlet last = 'none'\nfor (const file of context.payload.files) {\n"
+        f"  const name = file.name\n  {keep}\n  last = 'some'\n}}\n"
         "if (last === 'none' || last === 'some') core.setFailed('x')"
     )
     r = run(script, {}, "NONE")
