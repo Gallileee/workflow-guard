@@ -417,7 +417,7 @@ STATEFUL = {
     "user.js": "const s = require('./s.js')\nexports.up = () => s.up()\n",
     "eager.js": "require('./s.js').up()\nexports.x = 1\n",
     "late.js": "exports.set = () => { exports.flag = true }\n",
-    "either.js": "let ok = false\nif (process.env.FORCE) ok = true\nconst get = () => ok\n"
+    "either.js": "let ok = false\nif (process.env.FORCE) ok = true\nfunction get() { return ok }\n"
     "module.exports = { get }\n",
     "names.js": "const level = 'file'\nexports.level = () => level\nexports.call = f => f()\n",
 }

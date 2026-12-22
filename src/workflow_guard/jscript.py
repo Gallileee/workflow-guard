@@ -2035,6 +2035,25 @@ def _combine(method: str, items: list[object], results: list[object]) -> object:
     return UNDEFINED  # forEach
 
 
+def _call_value(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Values:
+    """A call to what an expression gives (``make()(x)``, ``make().run(x)``): a function of the
+    script runs, anything else gives something unknown and may throw."""
+    fns, thrown = _eval(callee, env)
+    values: list[tuple[_Env, object]] = []
+    for e, fn in fns:
+        args_out, err = _seq(list(arg_nodes), e, lambda vals: vals)
+        thrown += err
+        for e2, args in args_out:
+            if not isinstance(fn, _Fn):
+                values.append((e2, UNKNOWN))
+                thrown.append(e2)
+                continue
+            out, err2 = _invoke(fn, args, e2)  # type: ignore[arg-type]
+            values += out
+            thrown += err2
+    return _cap(values), thrown
+
+
 def _call(node: _Node, env: _Env) -> Values:
     callee, *arg_nodes = node.children
     literal_list = len(arg_nodes) == 1 and arg_nodes[0].kind == "array"
@@ -2066,20 +2085,7 @@ def _call(node: _Node, env: _Env) -> Values:
         or (callee.kind == "name" and isinstance(env.get(str(callee.value)), _Fn))
         or _own_method(callee, env)
     ):
-        fns, thrown = _eval(callee, env)
-        values = []
-        for e, fn in fns:
-            args_out, err = _seq(list(arg_nodes), e, lambda vals: vals)
-            thrown += err
-            for e2, args in args_out:
-                if not isinstance(fn, _Fn):
-                    values.append((e2, UNKNOWN))
-                    thrown.append(e2)
-                    continue
-                out, err2 = _invoke(fn, args, e2)  # type: ignore[arg-type]
-                values += out
-                thrown += err2
-        return _cap(values), thrown
+        return _call_value(callee, arg_nodes, env)
     if callee.kind == "member" and str(callee.value) in _ARRAY_CHANGES and env.has(_root(callee.children[0])):
         return _array_call(callee, arg_nodes, env)
     path = _callee_path(callee)
@@ -2106,7 +2112,18 @@ def _call(node: _Node, env: _Env) -> Values:
         # (expr).method(...): the object is an expression
         name = str(callee.value)
         if name in _STRING_METHODS | {"includes", "indexOf", "startsWith", "endsWith", "has", "get"}:
-            return _seq([callee.children[0], *arg_nodes], env, lambda vals: _method(vals[0], name, vals[1:]))
+            out, thrown = _seq([callee.children[0], *arg_nodes], env, lambda vals: vals)
+            values = []
+            for e, (obj, *args) in out:  # type: ignore[misc]
+                own = obj.get(name) if type(obj) is dict else None
+                if isinstance(own, _Fn):  # a method of the script's own with that name
+                    more, err = _invoke(own, args, e)
+                    values += more
+                    thrown += err
+                else:
+                    values.append((e, _method(obj, name, args)))
+            return _cap(values), thrown
+        return _call_value(callee, arg_nodes, env)
     values, thrown = _seq(list(arg_nodes), env, lambda vals: vals)
     results: list[tuple[_Env, object]] = []
     for e, args in values:

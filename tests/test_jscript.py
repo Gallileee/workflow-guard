@@ -1419,9 +1419,12 @@ def test_permission_checks_with_an_inner_name_of_the_same_spelling(script):
         ("const c = 1\ntry { c = 2\n  core.setFailed('x') } catch {}", False),
         ("const c = 1\nc = 2", True),
         # A function expression's own name is only its body's, which can't change it.
-        ("const f = function g(n) { return n ? g(false) : 'end' }\nif (f(true) === 'end') core.setFailed('x')",
-         True),
+        ("const f = function g(n) { return n ? g(false) : 'end' }\n"
+         "if (f(true) === 'end') core.setFailed('x')", True),
         ("const f = function g() { g = 1\n  return g }\nif (f() !== 1) core.setFailed('x')", True),
+        # A method of what a call gives; what the call itself does counts too.
+        ("let ok = false\nconst make = () => { ok = true\n  return { go: () => 'gone' } }\n"
+         "if (make().go() === 'gone' && ok) core.setFailed('x')", True),
         # Handlers and callbacks.
         ("let who = 'none'\nconst set = v => { who = v }\n"
          "['a'].forEach(who => set(who))\nif (who === 'a') core.setFailed('x')", True),
