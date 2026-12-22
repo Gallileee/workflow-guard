@@ -998,9 +998,9 @@ def test_assigned_promises(script, fails):
     assert r is not None and r.fails is fails
 
 
-def test_only_a_plain_assignment_keeps_a_promise():
-    # `p ||= <call>` isn't followed (as before): the step is left to the text guess.
-    assert run("let p = null\np ||= Promise.reject(1)\nawait p", {}, "NONE") is None
+def test_a_logical_assignment_keeps_a_promise():
+    r = run("let p = null\np ||= Promise.reject(1)\nawait p", {}, "NONE")
+    assert r is not None and r.fails is True
 
 
 @pytest.mark.parametrize(
@@ -1088,11 +1088,11 @@ def test_object_writes_that_let_a_stranger_through(script):
          "if (!a.ok && b.ok) core.setFailed('x')", True),
         ("function make() { return { ok: false } }\nconst a = make()\nconst b = make()\nb.ok = true\n"
          "if (!a.ok && b.ok) core.setFailed('x')", True),
-        # Compound operators: that property is unknown, the others stay.
+        # Compound operators.
         ("const o = { n: 1, ok: true }\no.n += 1\nif (o.ok) core.setFailed('x')", True),
         ("const o = { n: 1, ok: true }\no.n += 1\nif (o.n === 1) core.setFailed('x')", False),
         ("const o = { s: 'a', ok: true }\no['s'] += 'b'\n"
-         "if (o.ok && o.s !== 'a') core.setFailed('x')", False),
+         "if (o.ok && o.s !== 'a') core.setFailed('x')", True),
         # A property of undefined or null throws; reading the middle one throws before the value.
         ("let o\n" + THREW % "o.x = 1", False),
         ("const o = { a: null }\n" + THREW % "o.a.b = 1", False),
@@ -1655,6 +1655,10 @@ NO = "if (!ok) core.setFailed('no')"
         "if (!p.ok) core.setFailed('no')",
         "let out = ''\nawait exec.exec('git', ['log'], { listeners: { stdout: d => { out += d } } })\n"
         "if (out === '') core.setFailed('no')",
+        "let o\non('x', () => { o.ok = true })\nconst p = { ok: false }\no = p\nawait 0\n"
+        "if (!p.ok) core.setFailed('no')",
+        "const o = { ok: false }\nconst p = o\non('x', () => { o.ok = true })\n"
+        "if (!p.ok) core.setFailed('no')",
         # A call that isn't followed may change the object it's given.
         "const o = { ok: false }\nrequire('lodash').merge(o, { ok: true })\nif (!o.ok) core.setFailed('no')",
         # An unknown list calls the callback any number of times; some/find stop at the answer.
@@ -1699,6 +1703,7 @@ def test_never_fails_where_node_passes(script):
         # A callback that changes nothing leaves everything known.
         "let ok = false\nconst n = [1, 2].reduce((a, b) => a + b, 0)\n" + NO,
         "let ok = false\nretry('x', () => { const y = 1; return y })\n" + NO,
+        "let n = 0\n;[1, 2].some(x => { n = x; return true })\nif (n === 1) core.setFailed('no')",
         # ... and one that writes another name leaves this one.
         "let ok = false\nlet seen\nretry('x', () => { seen = true })\n" + NO,
         # A Map or a Set nothing else sees; delete, clear and size.

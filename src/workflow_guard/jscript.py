@@ -10,51 +10,54 @@ A permission check is often written in JavaScript::
       core.setFailed(`${context.actor} may not do this`);
     }
 
-``run`` follows such a script on paper for a commenter who can't write: ``context.actor`` and
-the commenter's login are a stranger (equal to no name written down), ``author_association``
-is the association given, ``context.eventName`` is ``issue_comment`` and everything else in
-``context`` is unknown. ``getCollaboratorPermissionLevel`` about the stranger answers
+``run`` follows such a script on paper for a commenter who can't write: ``context.actor`` and the
+commenter's login are a stranger (equal to no name written down), ``author_association`` is the
+association given, ``context.eventName`` is ``issue_comment`` and everything else in ``context``
+is unknown. ``getCollaboratorPermissionLevel`` about the stranger answers
 ``permission``/``role_name`` ``none`` or ``read`` (``user.permissions`` all false but ``pull``)
-or throws a 404 for someone who isn't a collaborator (an error with ``status`` 404, which
-``catch (e)`` and ``.catch(e => ...)`` get); any other call answers something unknown and may
-throw something unknown. ``throw x`` and ``Promise.reject(x)`` throw ``x``. It follows
-``const``/``let``/``var`` (with object and array patterns:
-``{ a, b: { c } = {}, ...rest }``, ``[a, , b = 1, ...rest]``; also in parameters and
-``for...of``), assignments, ``if``/``else``, ``return``, ``throw``, ``try``/``catch``/``finally``,
-``core.setFailed`` (the step fails at the end), ``core.setOutput``, ``process.exit``, and the
-expressions around them: ``!``, ``&&``, ``||``, ``??``, ``? :``, ``===``/``!==``/``==``/``!=``,
-``+``, template strings, ``.includes``/``.indexOf``/``.toLowerCase``/``.trim``/``.startsWith``/
-``.endsWith``, ``String``/``Boolean``/``JSON.stringify``, ``Promise.all`` (the list it's given),
+or throws a 404 for someone who isn't a collaborator (an error with ``status`` 404, which ``catch
+(e)`` and ``.catch(e => ...)`` get); any other call answers something unknown and may throw
+something unknown. ``throw x`` and ``Promise.reject(x)`` throw ``x``. It follows
+``const``/``let``/``var`` (with object and array patterns: ``{ a, b: { c } = {}, ...rest }``,
+``[a, , b = 1, ...rest]``; also in parameters and ``for...of``), assignments, ``if``/``else``,
+``return``, ``throw``, ``try``/``catch``/``finally``, ``core.setFailed`` (the step fails at the
+end), ``core.setOutput``, ``process.exit``, and the expressions around them: ``!``, ``&&``,
+``||``, ``??``, ``? :``, ``===``/``!==``/``==``/``!=``, ``+``, ``-``, ``*``, ``typeof``, template
+strings, ``.includes``/``.indexOf``/``.toLowerCase``/``.trim``/``.startsWith``/ ``.endsWith``,
+``String``/``Boolean``/``JSON.stringify``, ``Promise.all`` (the list it's given),
 ``Object.keys``/``values``/``entries``, ``core.group`` (its function runs), and promises:
 ``.then``/``.catch``/``.finally`` run their handler on the outcome, ``Promise.allSettled`` (a
-literal list), ``Promise.resolve``/``reject`` (see ``_settle`` for what rejects and what throws),
-and a promise kept in a name
-(``const p = github.rest...()`` or ``p = github.rest...()``, see ``_kept``) or in a property
-(``state.p = github.rest...()``) until it's awaited or handled. A write to a property of an
-object of the script's own (``o.x = v``, ``o['x'] = v``, ``o.a.b = v``) changes it where nothing
-else can see the object; otherwise every name that can becomes unknown (see ``_put``). What a
-call that isn't followed is given is no longer known: a function may run at any time, so what it
-writes is unknown from there on (``_touch``), and an object may change (``_escape``). A
-condition it can't decide goes both ways. Functions (``function f(a, b = 1) {}``, ``async function``, arrow
-functions with an expression or a block) run where they are called, with their own parameters and
-declarations and the names of the place where they were written (see ``_Env``; ``async``/``await``
-change nothing here); ``.some``, ``.every``, ``.find``, ``.findIndex``,
-``.filter``, ``.map`` and ``.forEach`` call their callback for each element of a known list (on
-an unknown one: zero or one call, and an unknown result). ``for (const x of list)`` runs once
-per element of a known list (a string, a Map's entries, a Set), and round after round on an
-unknown one until no new state turns up; ``while (test)`` and ``for (init; test; update)``
-run round after round while the test may be true (see ``_loop``). A name that keeps taking new
-values in a loop (a counter) becomes unknown after 8 (see ``_widen``); ``break`` and
-``continue`` work in every loop. ``const``/``let`` in a block (``{ }``, a branch, a loop
-body, ``try``/``catch``/``finally``) or a loop's head, and the ``catch`` name, are that
-block's own (see ``_scoped``); ``var`` and function statements are the function's.
-``x++``, ``--o.n`` and the other forms write the number one up or down;
-``<``, ``>``, ``<=`` and ``>=`` compare two numbers or two strings.
-``do...while``, ``for...in``, ``switch``, classes, recursion past 8 calls, patterns on the left
-of an assignment and a default that may throw or change something make the script unknown.
+literal list), ``Promise.resolve``/``reject`` (see ``_settle`` for what rejects and what throws).
+Without ``await`` a promise is a value (``_Promise``) until it's awaited or handled; what an
+``async`` function or a handler does after its first ``await`` then runs at an unknown time
+(``_later``). A write to a property of an object of the script's own (``o.x = v``, ``o['x'] =
+v``, ``o.a.b = v``) changes it where nothing else can see the object; otherwise every name that
+can becomes unknown (see ``_put``). What a call that isn't followed is given is no longer known:
+a function may run at any time, so what it writes is unknown from there on (``_touch``), and an
+object may change (``_escape``). An unknown value may be undefined (reading a property of it may
+throw) or an object that got lost (``_lose``). A condition it can't decide goes both ways.
+Functions (``function f(a, b = 1) {}``, ``async function``, arrow functions with an expression or
+a block) run where they are called, with their own parameters and declarations and the names of
+the place where they were written (see ``_Env``); ``.some``, ``.every``, ``.find``,
+``.findIndex``, ``.filter``, ``.map`` and ``.forEach`` call their callback for each element of a
+known list (on an unknown one: any number of calls, and an unknown result). ``for (const x of
+list)`` runs once per element of a known list (a string, a Map's entries, a Set), and round after
+round on an unknown one until no new state turns up; ``while (test)`` and ``for (init; test;
+update)`` run round after round while the test may be true (see ``_loop``). A name that keeps
+taking new values in a loop (a counter) becomes unknown after 8 (see ``_widen``); ``break`` and
+``continue`` work in every loop. ``const``/``let`` in a block (``{ }``, a branch, a loop body,
+``try``/``catch``/``finally``) or a loop's head, and the ``catch`` name, are that block's own
+(see ``_scoped``); ``var`` and function statements are the function's. ``x++``, ``--o.n`` and the
+other forms write the number one up or down; ``<``, ``>``, ``<=`` and ``>=`` compare two numbers
+or two strings. ``do...while``, ``for...in``, ``switch``, classes, recursion past 8 calls,
+patterns on the left of an assignment and a default that may throw or change something make the
+script unknown.
 
 ``${{ }}`` in the script is pasted in before it runs; its value (see
 ``conditions.stranger_text``) is put where it stands, inside a string or not.
+
+``scripts/differential.py`` compares all this with Node on random scripts. The answer that must
+never be wrong is ``Result.fails``: a check that doesn't stop everyone would go unreported.
 """
 
 from __future__ import annotations
@@ -114,6 +117,9 @@ def run(
     _HOME[:] = [""]
     try:
         program = _Parser(_tokens(script, values)).program()
+        if any(n.kind == "expr" and n.value.value == "use strict" for n in program):  # type: ignore[union-attr]
+            raise Unsupported("strict mode")
+        _FINAL[0] = program[-1] if program else None
         _REWRITTEN.update(_rewritten(program))
         env = _Env({}, {}, False, False).opened(_cells({"context"}), _context(association))
         ends = _block(program, [_enter(env, {"context"}, program)], last=True)
@@ -142,7 +148,8 @@ def run(
         if end.kind == "return":
             outputs["result"] = _result_text(end.value, encoding)
         elif end.kind == "normal":
-            outputs.setdefault("result", "")
+            # github-script writes it last, whatever the script put there
+            outputs["result"] = _result_text(UNDEFINED, encoding)
         if outputs not in successes:
             successes.append(outputs)
     return Result(not successes, any(end.env.asked for end in ends), successes)
@@ -158,6 +165,9 @@ def _forget() -> None:
     _LOST_FNS.clear()
     _LOOSE.clear()
     _LOOSE_OUTPUTS.clear()
+    _RUNNING.clear()
+    _UNHANDLED.clear()
+    _FINAL[0] = None
     _REWRITTEN.clear()
 
 
@@ -183,7 +193,8 @@ class _Token:
 
 _PUNCT = sorted(
     [
-        "===", "!==", "...", "**=", "<<=", ">>=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??",
+        ">>>=", "===", "!==", "...", "**=", "<<=", ">>=", ">>>", "||=", "&&=", "??=",
+        "=>", "==", "!=", "<=", ">=", "&&", "||", "??",
         "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**", "<<", ">>",
         "{", "}", "(", ")", "[", "]", ";", ",", ".", "<", ">", "+", "-", "*", "/", "%", "!",
         "?", ":", "=", "&", "|", "^", "~",
@@ -258,6 +269,8 @@ def _tokens(text: str, values: Mapping[int, object]) -> list[_Token]:
                 _Token("num", float(int(number, 16)) if number[:2].lower() == "0x" else float(number))
             )
             i += len(m.group(0))
+            if re.match(r"0[0-9_]", m.group(0)) or i < len(text) and (text[i].isalnum() or text[i] in "_$"):
+                raise Unsupported("a BigInt or an old-style number")
         elif c.isalpha() or c in "_$":
             m = re.match(r"[\w$]+", text[i:])
             assert m is not None
@@ -321,7 +334,9 @@ def _string(text: str, i: int, values: Mapping[int, object]) -> tuple[object, in
                 parts.append(chr(int(m.group(1) or m.group(2) or m.group(3), 16)))
                 i += 1 + len(m.group(0))
                 continue
-            parts.append(_ESCAPES.get(nxt, nxt))
+            if nxt.isdigit() and (nxt != "0" or text[i + 2 : i + 3].isdigit()):
+                raise Unsupported("an octal escape")
+            parts.append("" if nxt == "\n" else _ESCAPES.get(nxt, nxt))
             i += 2
             continue
         if c == _MARK:
@@ -355,7 +370,10 @@ def _template(text: str, i: int, values: Mapping[int, object]) -> tuple[list[obj
     while i < len(text) and text[i] != "`":
         c = text[i]
         if c == "\\":
-            current.append(_ESCAPES.get(text[i + 1 : i + 2], text[i + 1 : i + 2]))
+            nxt = text[i + 1 : i + 2]
+            if nxt in ("x", "u"):
+                raise Unsupported("escape")
+            current.append("" if nxt == "\n" else _ESCAPES.get(nxt, nxt))
             i += 2
         elif text.startswith("${", i):
             depth, j = 1, i + 2
@@ -662,7 +680,7 @@ class _Parser:
                 target = self.binding()
             elif tok.kind != "name":
                 raise Unsupported(f"{tok.value!r} without a name")
-            pairs.append((tok.value, target, self.default()))
+            pairs.append((_property(tok.value), target, self.default()))
             if not self.is_op("}"):
                 self.take(",")
         self.take("}")
@@ -762,11 +780,14 @@ class _Parser:
         return node
 
     def postfix(self, node: _Node) -> _Node:
+        """``node`` with what follows it; in a ``chain`` node when a ``?.`` in it may end it."""
+        chain = False
         while True:
             if self.is_op(".", "?."):
                 optional = self.take().value == "?."
+                chain |= optional
                 if self.is_op("("):
-                    node = _Node("call", None, (node, *self.arguments()))
+                    node = _Node("call", "?.", (node, *self.arguments()))
                     continue
                 if self.is_op("["):
                     self.i += 1
@@ -785,7 +806,7 @@ class _Parser:
             elif (tok := self.peek()) is not None and tok.kind == "tmpl":
                 raise Unsupported("tagged template")
             else:
-                return node
+                return _Node("chain", None, (node,)) if chain else node
 
     def arguments(self) -> list[_Node]:
         self.take("(")
@@ -821,7 +842,7 @@ class _Parser:
             if tok.value == "function" or (tok.value == "async" and self.is_name("function")):
                 self.i -= 1
                 return self.function()
-            if tok.value in ("class", "this", "super", "yield"):
+            if tok.value in ("class", "this", "super", "yield", "arguments"):
                 raise Unsupported(str(tok.value))
             return _Node("name", tok.value)
         if tok.value == "(":
@@ -850,7 +871,7 @@ class _Parser:
                     key_tok = self.take()
                     if key_tok.kind == "op" and key_tok.value == "[":
                         raise Unsupported("computed key")
-                    key = str(key_tok.value) if key_tok.kind != "num" else str(int(key_tok.value))  # type: ignore[arg-type]
+                    key = str(_property(key_tok.value))
                     if self.is_op(":"):
                         self.i += 1
                         pairs.append((key, self.assignment()))
@@ -965,17 +986,40 @@ class _Env:
         so a later throw that doesn't say what it throws is UNKNOWN, never an old error."""
         return self.throwing(UNKNOWN), self.reason
 
-    def key(self) -> str:
+    def key(self, value: object = None) -> tuple:
+        """The state (and ``value``), the same for equal ones: also which names see the same object,
+        not only equal ones."""
         # (envs compared are at the same place in the text, where ``scope`` is the same)
-        return repr(
-            (
-                sorted((str(k), repr(v)) for k, v in self.names.items()),
-                sorted(self.outputs.items(), key=str),
-                self.failed,
-                self.asked,
-                repr(self.reason),
-            )
+        seen: dict[int, int] = {}
+        names = self.names
+        cells = sorted([(0, k) if isinstance(k, str) else (k.number, "") for k in names])
+        by_number = {(0, k) if isinstance(k, str) else (k.number, ""): v for k, v in names.items()}
+        return (
+            tuple(cells),
+            tuple([_shape(by_number[c], seen) for c in cells]),
+            tuple(sorted(self.outputs.items(), key=str)),
+            self.failed,
+            self.asked,
+            _shape(self.reason, seen),
+            _shape(value, seen),
         )
+
+
+def _shape(value: object, seen: dict[int, int]) -> object:
+    """``value`` with each object numbered the first time and only its number after; equal for
+    values the script can't tell apart."""
+    kind = type(value)
+    if kind is str:
+        return value
+    if kind not in (dict, list, _Context, _Partial, _Collection, _Promise, _Args):
+        return (kind, repr(value) if kind is float else value)
+    if (n := seen.get(id(value))) is not None:
+        return n
+    n = seen[id(value)] = len(seen)
+    if isinstance(value, dict):
+        return n, kind, tuple(value), tuple([_shape(v, seen) for v in value.values()])
+    more = value.kind if isinstance(value, _Collection) else getattr(value, "ok", None)
+    return n, kind, more, tuple([_shape(v, seen) for v in _inside(value)])
 
 
 class _Fn:
@@ -1000,8 +1044,9 @@ class _Promise:
     fulfilled with ``value`` or rejected with it. Without ``await`` it's an object like any
     other (``p.data`` is undefined)."""
 
-    def __init__(self, ok: bool, value: object) -> None:
+    def __init__(self, ok: bool, value: object, fns: tuple[_Fn, ...] = ()) -> None:
         self.ok, self.value = ok, value
+        self.fns = fns  # the functions that may still be running (see _later)
 
     def __repr__(self) -> str:
         return f"<promise {'fulfilled' if self.ok else 'rejected'} {self.value!r}>"
@@ -1024,7 +1069,7 @@ def _unwrap(values: list[tuple[_Env, object]]) -> tuple[list[tuple[_Env, object]
 _DEPTH: list[int] = [0]  # how many calls deep (one run at a time)
 _MAX_DEPTH = 8
 _WORK: list[int] = [0]  # expressions evaluated in this run
-_MAX_WORK = 200_000
+_MAX_WORK = 100_000
 _MAX_ROUNDS = 64  # rounds of one loop before it's given up on
 _WIDEN_AFTER = 8  # values a name takes at a loop's start before it's widened to UNKNOWN
 _CALLBACKS = {"some", "every", "find", "findIndex", "filter", "map", "forEach"}
@@ -1039,7 +1084,11 @@ class _End:
 
 
 class _Context(dict):
-    """``context``: known parts, and UNKNOWN for anything else."""
+    """``context`` or an API's answer: known parts, and UNKNOWN for anything else."""
+
+
+class _Partial(_Context):
+    """An object of the script's own after ``...unknown``: it may have other keys too."""
 
 
 def _context(association: str) -> object:
@@ -1049,7 +1098,14 @@ def _context(association: str) -> object:
         actor=STRANGER,
         triggering_actor=STRANGER,
         eventName="issue_comment",
-        payload=_Context(comment=comment, sender=sender),
+        repo=_Context(),
+        issue=_Context(),
+        payload=_Context(
+            comment=comment,
+            sender=sender,
+            issue=_Context(user=_Context()),
+            repository=_Context(owner=_Context()),
+        ),
     )
 
 
@@ -1076,8 +1132,37 @@ def _text(value: object) -> object:
     if value is UNDEFINED:
         return "undefined"
     if isinstance(value, float):
-        return str(int(value)) if value.is_integer() else repr(value)
+        return _number_text(value)
     return UNKNOWN
+
+
+def _number_text(value: float) -> object:
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "Infinity" if value > 0 else "-Infinity"
+    if value != 0 and not 1e-6 <= abs(value) < 1e16:
+        return UNKNOWN  # written with an exponent, or not exactly
+    return str(int(value)) if value.is_integer() else repr(value)
+
+
+def _property(key: object) -> object:
+    """``key`` as the name of an object's property: ``o[1]`` is ``o['1']``."""
+    return _text(key) if key is None or isinstance(key, (str, float, bool, _Undefined)) else UNKNOWN
+
+
+def _index(key: object) -> int | None:
+    """``key`` as an index of an array or a string, or None."""
+    if isinstance(key, str) and key.isdecimal() and key.isascii() and str(int(key)) == key:
+        return int(key)
+    if isinstance(key, float) and key.is_integer() and key >= 0:
+        return int(key)
+    return None
+
+
+def _ordered(value: dict) -> bool:
+    """Do the keys come in the order they were written? (Ones like '1' come first.)"""
+    return not any(_index(k) is not None for k in value)
 
 
 def _json(value: object) -> object:
@@ -1085,24 +1170,28 @@ def _json(value: object) -> object:
     if value is UNDEFINED:
         return UNDEFINED
     if isinstance(value, str):
-        return json.dumps(value)
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, float) and not math.isfinite(value):
+        return "null"
     if value is None or isinstance(value, (bool, float)):
         return _text(value)
     if isinstance(value, list):
-        items = [_json(v) for v in value]
+        items = ["null" if v is UNDEFINED or isinstance(v, _Fn) else _json(v) for v in value]
         return UNKNOWN if any(not isinstance(i, str) for i in items) else "[" + ",".join(items) + "]"  # type: ignore[arg-type]
     if isinstance(value, dict) and not isinstance(value, _Context):
-        items = [(k, _json(v)) for k, v in value.items() if _json(v) is not UNDEFINED]
+        if not _ordered(value):
+            return UNKNOWN
+        items = [(k, _json(v)) for k, v in value.items() if v is not UNDEFINED and not isinstance(v, _Fn)]
         if any(not isinstance(v, str) for _, v in items):
             return UNKNOWN
-        return "{" + ",".join(f"{json.dumps(k)}:{v}" for k, v in items) + "}"
+        return "{" + ",".join(f"{_json(k)}:{v}" for k, v in items) + "}"
     return UNKNOWN
 
 
 def _result_text(value: object, encoding: str) -> object:
     """The ``result`` output for a returned value: JSON unless ``result-encoding: string``."""
     if value is UNDEFINED:
-        return ""
+        return "undefined" if encoding == "string" else ""
     text = _text(value) if encoding == "string" else _json(value)
     return text if isinstance(text, str) else UNKNOWN
 
@@ -1123,41 +1212,121 @@ def _equal(a: object, b: object, strict: bool) -> bool | None:
     if a is STRANGER or b is STRANGER:
         other = b if a is STRANGER else a
         return None if other is STRANGER else False
-    if strict and type(a) is not type(b):
+    if isinstance(a, _Global) or isinstance(b, _Global):
+        return None
+    if type(a) is type(b):
+        if isinstance(a, (list, dict, _Collection)):
+            return a is b
+        return a == b
+    if strict:
         return False
-    if not strict and {type(a), type(b)} <= {type(None), _Undefined}:
-        return True
-    if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
-        return a is b
-    return a == b
+    nullish = (type(None), _Undefined)
+    if isinstance(a, nullish) or isinstance(b, nullish):
+        return isinstance(a, nullish) and isinstance(b, nullish)
+    if isinstance(a, (bool, float)) and isinstance(b, (bool, float)):
+        return a == b
+    return None  # a string and a number, an object and a string: converted first
+
+
+# The names every array, string, function, promise, Map, Set, number or object has.
+_METHODS = frozenset(
+    """__defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__ __proto__ add anchor apply
+    arguments at big bind blink bold call caller catch charAt charCodeAt clear codePointAt concat
+    constructor copyWithin delete difference endsWith entries every fill filter finally find findIndex
+    findLast findLastIndex fixed flat flatMap fontcolor fontsize forEach get getOrInsert
+    getOrInsertComputed has hasOwnProperty includes indexOf intersection isDisjointFrom isPrototypeOf
+    isSubsetOf isSupersetOf isWellFormed italics join keys lastIndexOf length link localeCompare map
+    match matchAll name normalize padEnd padStart pop propertyIsEnumerable push reduce reduceRight repeat
+    replace replaceAll reverse search set shift size slice small some sort splice split startsWith strike
+    sub substr substring sup symmetricDifference then toExponential toFixed toLocaleLowerCase
+    toLocaleString toLocaleUpperCase toLowerCase toPrecision toReversed toSorted toSpliced toString
+    toUpperCase toWellFormed trim trimEnd trimLeft trimRight trimStart union unshift valueOf values
+    with""".split()
+)
+# ... and which of them an array, a string, a Map and a Set have (with _OBJECT_METHODS).
+_OF_KIND = {
+    "list": """at concat copyWithin entries every fill filter find findIndex findLast findLastIndex flat
+    flatMap forEach includes indexOf join keys lastIndexOf length map pop push reduce reduceRight reverse
+    shift slice some sort splice toReversed toSorted toSpliced unshift values with""".split(),
+    "str": """anchor at big blink bold charAt charCodeAt codePointAt concat endsWith fixed fontcolor
+    fontsize includes indexOf isWellFormed italics lastIndexOf length link localeCompare match matchAll
+    normalize padEnd padStart repeat replace replaceAll search slice small split startsWith strike sub
+    substr substring sup toLocaleLowerCase toLocaleUpperCase toLowerCase toUpperCase toWellFormed trim
+    trimEnd trimLeft trimRight trimStart""".split(),
+    "Map": """clear delete entries forEach get getOrInsert getOrInsertComputed has keys set size
+    values""".split(),
+    "Set": """add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf
+    isSupersetOf keys size symmetricDifference union values""".split(),
+}
+_OBJECT_METHODS = frozenset(n for n in _METHODS if n.startswith("__")) | {
+    "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString",
+    "toString", "valueOf",
+}  # fmt: skip
+# Own methods JavaScript calls by itself.
+_HOOKS = {"toString", "valueOf", "toJSON", "then", "__proto__"}
+
+
+def _lacks(obj: object, name: str) -> bool:
+    """Is ``name`` a method of something else that ``obj`` surely doesn't have?"""
+    kind = obj.kind if isinstance(obj, _Collection) else "str" if obj is STRANGER else type(obj).__name__
+    return kind in _OF_KIND and name in _METHODS - _OBJECT_METHODS and name not in _OF_KIND[kind]
+
+
+def _units(text: str) -> int:
+    """JavaScript's length of a string: UTF-16 code units."""
+    return len(text) + sum(c > "\uffff" for c in text)
 
 
 def _member(obj: object, key: object) -> object:
-    if obj is UNKNOWN or key is UNKNOWN:
-        return UNKNOWN
-    if isinstance(obj, _Marker):
-        return UNKNOWN  # a required file's own module/exports
-    if isinstance(obj, _Context):
-        return obj.get(key, UNKNOWN)  # type: ignore[call-overload]
-    if isinstance(obj, dict):
-        return obj.get(key, UNDEFINED)  # type: ignore[call-overload]
-    if isinstance(obj, (list, str)) and key == "length":
-        return float(len(obj))
-    if isinstance(obj, _Collection):
-        return float(len(obj.pairs)) if key == "size" else UNKNOWN
-    if isinstance(obj, list) and isinstance(key, float) and key.is_integer():
-        return obj[int(key)] if 0 <= key < len(obj) else UNDEFINED
-    if obj is STRANGER and key == "length":
-        return UNKNOWN
+    if obj is _SHORT:
+        return _SHORT
     if obj is None or obj is UNDEFINED:
         raise _Throw  # reading a property of null
-    return UNKNOWN if obj is STRANGER else UNDEFINED
+    if obj is UNKNOWN or key is UNKNOWN or isinstance(obj, (_Marker, _Fn)):
+        return UNKNOWN  # (a marker: a required file's own module/exports)
+    if isinstance(obj, _Global):
+        if obj.path == ("process",) and key != "exit":
+            return _Context() if key == "env" else UNKNOWN
+        return _Global((*obj.path, str(key)))
+    if isinstance(obj, dict):
+        name = _property(key)
+        if name in obj:
+            return obj[name]
+        return UNKNOWN if isinstance(obj, _Context) or name in _OBJECT_METHODS else UNDEFINED
+    if isinstance(obj, (list, str)):
+        if key == "length":
+            return float(len(obj) if isinstance(obj, list) else _units(obj))
+        if (i := _index(key)) is not None:
+            if isinstance(obj, str) and _units(obj) != len(obj):
+                return UNKNOWN
+            return obj[i] if i < len(obj) else UNDEFINED
+    if isinstance(obj, _Collection) and key == "size":
+        return float(len(obj.pairs))
+    if obj is STRANGER and (key == "length" or _index(key) is not None):
+        return UNKNOWN
+    return UNKNOWN if key in _METHODS else UNDEFINED
+
+
+@dataclass(frozen=True)
+class _Global:
+    """``core``, ``process`` or a part of them (``core.setOutput``), wherever it's kept."""
+
+    path: tuple[str, ...]
+
+
+_FOLLOWED = {"core", "process"}
+
+
+_SHORT = _Marker("short")  # what a chain gives after a ?. on undefined or null, until it ends
 
 
 class _Throw(Exception):
     """The expression throws (in this path)."""
 
 
+_SPACE = " \t\n\r\v\f\xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(
+    map(chr, range(0x2000, 0x200B))
+)
 _STRING_METHODS = {"toLowerCase", "toUpperCase", "trim", "toString", "trimStart", "trimEnd"}
 
 
@@ -1176,6 +1345,8 @@ class _Collection:
         maybe = False
         for k, v in self.pairs:
             same = _equal(k, key, True)
+            if k != k and key != key:
+                same = True  # NaN is one key
             if same is True:
                 return (None, UNKNOWN) if maybe else (True, v)
             if same is None:
@@ -1237,16 +1408,18 @@ def _method(obj: object, name: str, args: list[object]) -> object:
             return {
                 "toLowerCase": obj.lower(),
                 "toUpperCase": obj.upper(),
-                "trim": obj.strip(),
-                "trimStart": obj.lstrip(),
-                "trimEnd": obj.rstrip(),
+                "trim": obj.strip(_SPACE),
+                "trimStart": obj.lstrip(_SPACE),
+                "trimEnd": obj.rstrip(_SPACE),
                 "toString": obj,
             }[name]
-        if name == "toString":
+        if name == "toString" and isinstance(obj, (bool, float)):
             return _text(obj)
         return UNKNOWN
-    if name in ("includes", "indexOf") and args:
+    if name in ("includes", "indexOf") and len(args) == 1:
         item = args[0]
+        if isinstance(item, float) and math.isnan(item):
+            return UNKNOWN  # includes finds NaN, indexOf doesn't
         if isinstance(obj, list):
             found = [_equal(v, item, True) for v in obj]
             if True in found:
@@ -1255,11 +1428,17 @@ def _method(obj: object, name: str, args: list[object]) -> object:
                 return UNKNOWN
             return False if name == "includes" else -1.0
         if isinstance(obj, str) and isinstance(item, str):
-            return (item in obj) if name == "includes" else float(obj.find(item))
+            at = obj.find(item)
+            return at >= 0 if name == "includes" else float(_units(obj[:at]) if at >= 0 else -1)
         if obj is STRANGER and isinstance(item, str) and name == "includes":
             return UNKNOWN
         return UNKNOWN
-    if name in ("startsWith", "endsWith") and args and isinstance(obj, str) and isinstance(args[0], str):
+    if (
+        name in ("startsWith", "endsWith")
+        and len(args) == 1
+        and isinstance(obj, str)
+        and isinstance(args[0], str)
+    ):
         return obj.startswith(args[0]) if name == "startsWith" else obj.endswith(args[0])
     return UNKNOWN
 
@@ -1294,6 +1473,16 @@ Values = tuple[list[tuple[_Env, object]], list[_Env]]
 
 
 def _eval(node: _Node, env: _Env) -> Values:
+    """The value of ``node`` on each path, and the paths where it throws. A promise in it isn't
+    awaited: what's still running runs while the rest of the script does (``_later``)."""
+    out, thrown = _eval_now(node, env)
+    if any(isinstance(v, _Promise) and v.fns for _, v in out):
+        return _parked((out, thrown), env)
+    return out, thrown
+
+
+def _eval_now(node: _Node, env: _Env) -> Values:
+    """``_eval`` where whoever gets the value awaits it at once."""
     _WORK[0] += 1
     if _WORK[0] > _MAX_WORK:
         raise Unsupported("takes too long to follow")
@@ -1306,6 +1495,8 @@ def _eval(node: _Node, env: _Env) -> Values:
         name = str(node.value)
         if env.names.get(env.scope.get(name, name)) is _UNSET:
             return [(env, UNKNOWN)], [env]  # before its const/let ran
+        if name in _FOLLOWED and not env.has(name):
+            return [(env, _Global((name,)))], []
         return [(env, env.get(name, UNKNOWN))], [env] if _undeclared(name, env) else []
     if kind == "member":
         if node.value in ("GITHUB_WORKSPACE", "exports"):
@@ -1315,15 +1506,33 @@ def _eval(node: _Node, env: _Env) -> Values:
             if path == ["module", "exports"] and env.get("module") is _MODULE:
                 exported = env.get(_EXPORTED)
                 return [(env, UNKNOWN if exported is _LOADED else exported)], []
-        return _map1(node.children[0], env, lambda v: _member(v, node.value))
+        return _read(node.children[0], env, lambda v: _member(v, node.value))
+    if kind == "chain":
+        return _map1(node.children[0], env, lambda v: UNDEFINED if v is _SHORT else v)
     if kind == "optmember":
         return _map1(
             node.children[0],
             env,
-            lambda v: UNDEFINED if v is None or v is UNDEFINED else _member(v, node.value),
+            lambda v: _SHORT if v is None or v is UNDEFINED else _member(v, node.value),
         )
     if kind == "index":
-        return _map2(node.children[0], node.children[1], env, lambda o, k: _element(o, _key(k)))
+        if node.value:
+            if not _quiet(node.children[1]):
+                raise Unsupported("a ?.[key] that changes something")
+            return _map2(
+                node.children[0],
+                node.children[1],
+                env,
+                lambda o, k: _SHORT if o is None or o is UNDEFINED else _element(o, _key(k)),
+            )
+        out, thrown = _seq(list(node.children), env, lambda vals: vals)
+        read: list[tuple[_Env, object]] = []
+        for e, (obj, key) in out:  # type: ignore[misc]
+            if obj is UNKNOWN or obj is None or obj is UNDEFINED:
+                thrown.append(e)  # it is, or may be, undefined
+            if obj is not None and obj is not UNDEFINED:
+                read.append((e, _element(obj, _key(key))))
+        return read, thrown
     if kind == "array":
         return _seq(list(node.children), env, _array)
     if kind == "object":
@@ -1361,7 +1570,7 @@ def _eval(node: _Node, env: _Env) -> Values:
             thrown += err
         return values, thrown
     if kind == "call":
-        return _call(node, env)
+        return _promised(node, env) if _kept(node, env) else _call(node, env)
     if kind == "new":
         callee = _callee_path(node.children[0])
         return _new(node, callee, env)
@@ -1373,7 +1582,7 @@ def _eval(node: _Node, env: _Env) -> Values:
 
 
 def _key(value: object) -> object:
-    return value if isinstance(value, (str, float)) or value is UNKNOWN else UNKNOWN
+    return _property(value) if not isinstance(value, float) else value
 
 
 def _make_object(keys: list[str | None], values: list[object]) -> object:
@@ -1383,20 +1592,39 @@ def _make_object(keys: list[str | None], values: list[object]) -> object:
     partial = False
     for key, value in zip(keys, values, strict=True):
         if key is None:
-            if isinstance(value, dict):
+            if isinstance(value, _Context):
+                result, partial = {**value}, True  # its other keys may hide the ones before
+            elif isinstance(value, dict):
                 result.update(value)
-                partial |= isinstance(value, _Context)
-            elif value is not None and value is not UNDEFINED:
+            elif isinstance(value, (list, str)) and value:
+                raise Unsupported("a list in an object")
+            elif value is UNKNOWN or value is STRANGER:
                 result, partial = {}, True  # unknown keys, which may hide the ones before
         else:
+            _check_hook(key, value)
             result[key] = value
-    return _Context(result) if partial else result
+    return _Partial(result) if partial else result
 
 
 def _map1(child: _Node, env: _Env, fn) -> Values:  # noqa: ANN001
     out, thrown = _eval(child, env)
     values = []
     for e, v in out:
+        try:
+            values.append((e, fn(v)))
+        except _Throw:
+            thrown.append(e)
+    return values, thrown
+
+
+def _read(obj: _Node, env: _Env, fn) -> Values:  # noqa: ANN001
+    """``_map1`` for a property of ``obj``: where that's unknown it may be undefined, and reading
+    a property of it throws."""
+    out, thrown = _eval(obj, env)
+    values = []
+    for e, v in out:
+        if v is UNKNOWN:
+            thrown.append(e)
         try:
             values.append((e, fn(v)))
         except _Throw:
@@ -1528,8 +1756,7 @@ def _template_value(parts: list[object], env: _Env) -> Values:
 def _unary(node: _Node, env: _Env) -> Values:
     op = node.value
     if op == "await":
-        out, thrown = _eval(node.children[0], env)
-        fulfilled, rejected = _unwrap(out)
+        fulfilled, rejected, thrown = _settle(node.children[0], env)
         return fulfilled, thrown + rejected
     if op == "delete":
         return _delete(node.children[0], env)
@@ -1539,14 +1766,40 @@ def _unary(node: _Node, env: _Env) -> Values:
             t = _truthy(v)
             return UNKNOWN if t is None else not t
         if op == "typeof":
-            return UNKNOWN
+            return _type(v)
         if op == "void":
             return UNDEFINED
-        if op in ("-", "+") and isinstance(v, float):
-            return -v if op == "-" else v
+        if op in ("-", "+") and isinstance(n := _number(v), float):
+            return -n if op == "-" else n
         return UNKNOWN
 
-    return _map1(node.children[0], env, apply)
+    child = node.children[0]
+    if op == "typeof" and child.kind == "name" and _undeclared(str(child.value), env):
+        return [(env, UNKNOWN)], []  # doesn't throw
+    return _map1(child, env, apply)
+
+
+def _type(value: object) -> object:
+    """``typeof value``."""
+    if value is UNKNOWN or isinstance(value, (_Marker, _Global)):
+        return UNKNOWN
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, str) or value is STRANGER:
+        return "string"
+    if isinstance(value, float):
+        return "number"
+    if value is UNDEFINED:
+        return "undefined"
+    return "function" if isinstance(value, _Fn) else "object"
+
+
+def _stops(op: object, left: object) -> bool | None:
+    """Is ``left`` the value of ``left && right`` (or ``||``, ``??``)? None: it may be."""
+    if op == "??":
+        return None if left is UNKNOWN else (left is not None and left is not UNDEFINED)
+    t = _truthy(left)
+    return None if t is None else (t if op == "||" else not t)
 
 
 def _binary(node: _Node, env: _Env) -> Values:
@@ -1555,11 +1808,7 @@ def _binary(node: _Node, env: _Env) -> Values:
         out, thrown = _eval(node.children[0], env)
         values: list[tuple[_Env, object]] = []
         for e, left in out:
-            if op == "??":
-                stop = None if left is UNKNOWN else (left is not None and left is not UNDEFINED)
-            else:
-                t = _truthy(left)
-                stop = None if t is None else (t if op == "||" else not t)
+            stop = _stops(op, left)
             if stop is not False:
                 values.append((e, left))  # the left side is the value
             if stop is not True:
@@ -1574,13 +1823,10 @@ def _binary(node: _Node, env: _Env) -> Values:
             if eq is None:
                 return UNKNOWN
             return eq if op in ("===", "==") else not eq
-        if op == "+":
-            if isinstance(a, float) and isinstance(b, float):
-                return a + b
-            if isinstance(a, str) or isinstance(b, str):
-                ta, tb = _text(a), _text(b)
-                return ta + tb if isinstance(ta, str) and isinstance(tb, str) else UNKNOWN
-            return UNKNOWN
+        if op in ("+", "-", "*"):
+            return _arithmetic(op, a, b)
+        if op in ("in", "instanceof") and (b is STRANGER or _type(b) not in (UNKNOWN, "object", "function")):
+            raise _Throw
         if op in ("<", ">", "<=", ">="):
             if isinstance(a, float) and isinstance(b, float):
                 return _COMPARE[op](a, b)
@@ -1589,7 +1835,20 @@ def _binary(node: _Node, env: _Env) -> Values:
             return UNKNOWN
         return UNKNOWN
 
-    return _map2(node.children[0], node.children[1], env, apply)
+    values, thrown = _map2(node.children[0], node.children[1], env, apply)
+    if op in ("in", "instanceof"):
+        thrown += [e for e, _ in values]  # the right side may not be an object
+    return values, thrown
+
+
+def _arithmetic(op: str, a: object, b: object) -> object:
+    if op == "+" and (isinstance(a, str) or isinstance(b, str)):
+        ta, tb = _text(a), _text(b)
+        return ta + tb if isinstance(ta, str) and isinstance(tb, str) else UNKNOWN
+    na, nb = _number(a), _number(b)
+    if not isinstance(na, float) or not isinstance(nb, float):
+        return UNKNOWN
+    return na + nb if op == "+" else na - nb if op == "-" else na * nb
 
 
 _COMPARE: dict[str, Callable[..., bool]] = {
@@ -1636,14 +1895,82 @@ def _update(node: _Node, env: _Env) -> Values:
 
 
 def _promised(node: _Node, env: _Env) -> Values:
-    """``node``, a promise worth keeping (``_kept``), settled now: on each path the promise with
+    """``node``, a call that gives a promise (``_kept``), settled now: on each path the promise with
     its outcome; a rejection's reason waits in the promise, not in the env."""
-    fulfilled, rejected, thrown = _settle(node, env)
-    out: list[tuple[_Env, object]] = [(e, _Promise(True, v)) for e, v in fulfilled]
+    ran: list[_Fn] = []
+    _RUNNING.append(ran)
+    try:
+        fulfilled, rejected, thrown = _settle(node, env)
+    finally:
+        _RUNNING.pop()
+    callee = node.children[0]
+    handled = callee.kind == "member" and str(callee.value) in _HANDLERS
+    fns = tuple(dict.fromkeys(ran)) if handled or any(_waits(f) for f in ran) else ()
+    out: list[tuple[_Env, object]] = [(e, _Promise(True, v, fns)) for e, v in fulfilled]
     for e in rejected:
         e2, reason = e.caught()
-        out.append((e2, _Promise(False, reason)))
+        out.append((e2, _Promise(False, reason, fns)))
     return out, thrown
+
+
+_RUNNING: list[list[_Fn]] = []  # for each promise being settled, the functions that ran for it
+_FINAL: list[_Node | None] = [None]  # the script's last statement: nothing runs after it
+
+
+def _waits(fn: _Fn) -> bool:
+    """Is there an ``await`` in ``fn`` itself: does a part of it run later?"""
+    todo: list[object] = [fn.body]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (list, tuple)):
+            todo += node
+        elif isinstance(node, _Node) and node.kind not in ("function", "fundecl"):
+            if node.kind == "unary" and node.value == "await":
+                return True
+            todo += [node.value, *node.children]
+    return False
+
+
+def _later(env: _Env, promise: _Promise, before: _Env) -> list[tuple[_Env, object]]:
+    """A promise that isn't awaited where it's made. Its functions were followed as if they had
+    finished at once; really the script goes on after their first ``await``. So what they write is
+    unknown from here on, and where they read something that may change until they run, so is what
+    comes out of them."""
+    if not promise.fns:
+        return [(env, promise)]
+    fns = list(promise.fns)
+    steady = _steady(env, fns)
+    env = _touch(env, fns)
+    if steady:
+        return [(env, _Promise(promise.ok, promise.value))]
+    _lose(promise.value)
+    ends = [env] if env.failed == before.failed else [env, replace(env, failed=before.failed)]
+    return [(e, _Promise(ok, UNKNOWN)) for e in ends for ok in (True, False)]
+
+
+def _steady(env: _Env, fns: list[_Fn]) -> bool:
+    """Do ``fns`` (and the functions they can call) only read names that keep their value?"""
+    todo, seen = list(fns), set()
+    while todo:
+        fn = todo.pop()
+        if id(fn) in seen:
+            continue
+        seen.add(id(fn))
+        for cell in fn.scope.values():
+            value = env.names.get(cell, UNDEFINED)
+            if isinstance(value, _Context) and cell.name == "context":
+                continue
+            if cell in _LOOSE or value is _UNSET:
+                return False
+            if cell.word not in ("const", "self") and cell.name in _REWRITTEN:
+                return False
+            objects, inner = _reach([value])
+            if objects:
+                return False
+            todo += inner
+        if any(name in env.names for name in _mentions(fn.node) if isinstance(name, str)):
+            return False  # a global the script made
+    return True
 
 
 def _rebind(name: str, assigned: list[tuple[_Env, object]]) -> Values:
@@ -1665,26 +1992,53 @@ def _rebind(name: str, assigned: list[tuple[_Env, object]]) -> Values:
 
 def _assign(node: _Node, env: _Env) -> Values:
     target, value = node.children
-    if node.value == "=" and target.kind == "name" and _kept(value, env):
-        out, thrown = _promised(value, env)
-        values, refused = _rebind(str(target.value), out)
-        return values, thrown + refused
+    if node.value != "=":
+        return _assign_op(str(node.value)[:-1], target, value, env)
     path = _callee_path(target)
     if target.kind in ("member", "index") and not (
         path
         and len(path) >= 2
         and ((env.get(path[0]) is _MODULE and path[1] == "exports") or env.get(path[0]) is _EXPORTS)
     ):
-        return _write(target, value, str(node.value), env)
+        return _rooted(target, env, lambda node, e: _write(node, value, e))
     out, thrown = _eval(value, env)
-    if node.value != "=":
-        out = [(e, UNKNOWN) for e, _ in out]
     if target.kind == "name":
         values, refused = _rebind(str(target.value), out)
         return values, thrown + refused
     if path and len(path) >= 2:
         return [(_export(e, path[2:] if path[0] == "module" else path[1:], v), v) for e, v in out], thrown
     raise Unsupported("assignment target")
+
+
+def _assign_op(op: str, target: _Node, value: _Node, env: _Env) -> Values:
+    """``target op= value``: ``||=``, ``&&=`` and ``??=`` write only where the target doesn't
+    decide."""
+    if not _quiet(target) or target.kind not in ("name", "member", "index"):
+        raise Unsupported(f"{op}= on that")  # the key would be evaluated twice
+    out, thrown = _eval(target, env)
+    values: list[tuple[_Env, object]] = []
+    for e, left in out:
+        if op in ("||", "&&", "??"):
+            stop = _stops(op, left)
+            if stop is not False:
+                values.append((e, left))
+            if stop is not True:
+                more, err = _assign(_Node("assign", "=", (target, value)), e)
+                values += more
+                thrown += err
+            continue
+        changed, err = _eval(value, e)
+        thrown += err
+        for e2, right in changed:
+            new = _arithmetic(op, left, right) if op in ("+", "-", "*") else UNKNOWN
+            if target.kind != "name" and not _quiet(value):
+                # The value may have put another object there, and the write goes to the old one.
+                values.append((_spoil_all(e2), UNKNOWN))
+                continue
+            more, err = _assign(_Node("assign", "=", (target, _Node("literal", new))), e2)
+            values += more
+            thrown += err
+    return _cap(values), thrown
 
 
 def _locate(
@@ -1708,9 +2062,12 @@ def _locate(
         keys = [str(s.value) if s.kind == "member" else _key(next(given)) for s in steps]
         if _undeclared(str(root.value), e):
             thrown.append(e)
-        chain = [e.get(str(root.value), UNKNOWN)]
+        name = str(root.value)
+        chain = [_Global((name,)) if name in _FOLLOWED and not e.has(name) else e.get(name, UNKNOWN)]
         try:
             for key in keys if last else keys[:-1]:
+                if chain[-1] is UNKNOWN:
+                    thrown.append(e)  # it may be undefined
                 chain.append(_element(chain[-1], key))
         except _Throw:
             thrown.append(e)
@@ -1719,20 +2076,39 @@ def _locate(
     return str(root.value), found, thrown
 
 
-def _write(target: _Node, value: _Node, op: str, env: _Env) -> Values:
+def _rooted(node: _Node, env: _Env, then: Callable[[_Node, _Env], Values]) -> Values:
+    """``then`` for ``f().a.b``: with what ``f()`` gives under a name of its own."""
+    steps: list[_Node] = []
+    root = node
+    while root.kind in ("member", "index"):
+        steps.append(root)
+        root = root.children[0]
+    if root.kind == "name":
+        return then(node, env)
+    out, thrown = _eval(root, env)
+    cell = _Cell("(object)", "const")
+    node = _Node("name", cell.name)
+    for step in reversed(steps):
+        node = _Node(step.kind, step.value, (node, *step.children[1:]))
+    values: list[tuple[_Env, object]] = []
+    for e, held in out:
+        more, err = then(node, e.opened({cell.name: cell}, held))
+        values += [(replace(_without(e2, [cell]), scope=env.scope), v) for e2, v in more]
+        thrown += [replace(_without(e2, [cell]), scope=env.scope) for e2 in err]
+    return values, thrown
+
+
+def _write(target: _Node, value: _Node, env: _Env) -> Values:
     """``obj.a.b = value`` (or ``obj[key]``): the keys first, then the value (JavaScript's order),
     then the write (``_put``). A promise worth keeping is kept in the property."""
     root, located, thrown = _locate(target, env, False)
     values: list[tuple[_Env, object]] = []
     for e, chain, keys in located:
-        if op == "=" and _kept(value, e):
-            out, err = _promised(value, e)
-        else:
-            out, err = _eval(value, e)
-            if op != "=":
-                out = [(e2, UNKNOWN) for e2, _ in out]
+        out, err = _eval(value, e)
         thrown += err
         for e2, v in out:
+            if chain[-1] is UNKNOWN:
+                thrown.append(e2)
             try:
                 now = _current(e2, root, chain, keys[:-1])
                 values.append((_put(e2, root, now, keys, v), v))
@@ -1774,6 +2150,12 @@ def _put(env: _Env, root: str, chain: list[object], keys: list[object], value: o
     (``_change``)."""
     if chain[-1] is None or chain[-1] is UNDEFINED:
         raise _Throw  # setting a property of undefined or null
+    if isinstance(chain[-1], _Global) and env.has(root):
+        raise Unsupported("a write to core or process under another name")
+    if root == "process" and keys == ["exitCode"]:
+        return replace(env, failed=isinstance(value, float) and value != 0)
+    if isinstance(chain[-1], (str, float, bool)) or chain[-1] is STRANGER:
+        return env  # does nothing (and throws in strict mode, see run)
     return _change(env, root, chain, keys[:-1], _set(chain[-1], keys[-1], value), value)
 
 
@@ -1795,18 +2177,25 @@ def _origin(value: object) -> object:
 def _set(obj: object, key: object, value: object) -> object:
     """A copy of ``obj`` with ``key`` set: a plain object of the script, or an array with an
     index up to its length (one past the end adds it); None for anything else."""
-    if type(obj) is dict and isinstance(key, str) and key != "__proto__":
-        return _copy(obj, {**obj, key: value})
-    if type(obj) is list and isinstance(key, float) and key.is_integer() and 0 <= key <= len(obj):
-        i = int(key)
+    if type(obj) is dict and isinstance(name := _property(key), str):
+        if name == "__proto__":
+            return None
+        _check_hook(name, value)
+        return _copy(obj, {**obj, name: value})
+    if type(obj) is list and (i := _index(key)) is not None and i <= len(obj):
         return _copy(obj, [*obj[:i], value, *obj[i + 1 :]])
     return None
 
 
+def _check_hook(name: str, value: object) -> None:
+    if name in _HOOKS and (name == "__proto__" or value is UNKNOWN or isinstance(value, _Fn)):
+        raise Unsupported("a method JavaScript calls by itself")
+
+
 def _remove(obj: object, key: object) -> object:
     """A copy of a plain object of the script without ``key``; None for anything else."""
-    if type(obj) is dict and isinstance(key, str):
-        return _copy(obj, {k: v for k, v in obj.items() if k != key})
+    if type(obj) is dict and isinstance(name := _property(key), str):
+        return _copy(obj, {k: v for k, v in obj.items() if k != name})
     return None
 
 
@@ -2029,6 +2418,7 @@ def _effects(function: _Node) -> _Effects:
     if function.effects is not None:
         return function.effects
     found = _Effects(set(), set(_names(function.children[0])), False, set(), set(), None)
+    called: set[int] = set()  # what's called, seen before what's in it
     todo: list[object] = [function.children]
     while todo:
         node = todo.pop()
@@ -2054,12 +2444,21 @@ def _effects(function: _Node) -> _Effects:
             found.own.update(_names(node.children[0]))
         elif node.kind == "try" and node.value:
             found.own.add(str(node.value))
+        elif node.kind in ("member", "optmember") and node.value == "setOutput" and id(node) not in called:
+            found.ends = "core.setOutput under another name in a function that may run at any time"
+        elif node.kind == "index" and _callee_path(node.children[0]) == ["core"]:
+            found.ends = "core.setOutput under another name in a function that may run at any time"
+        elif _callee_path(node) == ["process", "exit"] and id(node) not in called:
+            found.ends = "process.exit under another name in a function that may run at any time"
+        elif node.kind == "pattern" and any(key in ("setOutput", "exit") for key, _, _ in node.value[0]):  # type: ignore[index]
+            found.ends = "core.setOutput under another name in a function that may run at any time"
         elif node.kind in ("call", "new"):
             callee, *args = node.children
+            called.add(id(callee))
             path = _callee_path(callee)
             if path == ["process", "exit"]:
                 found.ends = "process.exit in a function that may run at any time"
-            elif path == ["core", "setOutput"]:
+            elif path and path[-1] == "setOutput":
                 if args and args[0].kind == "literal" and isinstance(args[0].value, str):
                     found.outputs.add(args[0].value)
                 else:
@@ -2206,6 +2605,8 @@ def _hoisted(body: object) -> tuple[set[str], set[str]]:
         if not isinstance(node, _Node) or node.kind == "function":
             continue  # a nested function's names are its own
         if node.kind == "fundecl":
+            if node.children[3] and not any(node is stmt for stmt in top):
+                continue  # an async one in a block is the block's own (_declared)
             names.add(str(node.value))
             if not any(node is stmt for stmt in top):
                 nested.add(str(node.value))
@@ -2276,6 +2677,8 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
     if _DEPTH[0] >= _MAX_DEPTH:
         raise Unsupported("calls too deep")
     _DEPTH[0] += 1
+    for ran in _RUNNING:
+        ran.append(fn)
     _HOME.append(fn.home)
     mark = _fresh()
 
@@ -2303,7 +2706,7 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
                     value = end.value if end.kind == "return" else UNDEFINED
                     values.append((back(end.env, value), value))
         else:
-            out, err = _eval(fn.body, inner)
+            out, err = _eval_now(fn.body, inner)
             values = [(back(e, v), v) for e, v in out]
             thrown = [back(e) for e in err]
         return values, thrown
@@ -2312,14 +2715,42 @@ def _invoke(fn: _Fn, args: list[object], env: _Env) -> Values:
         _HOME.pop()
 
 
+def _start(fn: _Fn, args: list[object], env: _Env) -> Values:
+    """Calls ``fn`` without awaiting it: an ``async`` one gives a promise and never throws."""
+    if not fn.is_async:
+        return _invoke(fn, args, env)
+    ran: list[_Fn] = []
+    _RUNNING.append(ran)
+    try:
+        out, err = _invoke(fn, args, env)
+    finally:
+        _RUNNING.pop()
+    fns = tuple(dict.fromkeys(ran)) if any(_waits(f) for f in ran) else ()
+    fulfilled, rejected = _unwrap(out)
+    values: list[tuple[_Env, object]] = [(e, _Promise(True, v, fns)) for e, v in fulfilled]
+    for e in rejected + err:
+        e2, reason = e.caught()
+        values.append((e2, _Promise(False, reason, fns)))
+    return values, []
+
+
+def _parked(out: Values, before: _Env) -> Values:
+    """``out`` where nothing awaits a promise in it yet."""
+    return [
+        late for e, v in out[0] for late in (_later(e, v, before) if isinstance(v, _Promise) else [(e, v)])
+    ], out[1]
+
+
 def _callback(method: str, items: object, fn: _Fn, env: _Env) -> Values:
     """``items.some(fn)`` and the like: ``fn(item, index)`` for each element of a known list, in
     order (``some``, ``every``, ``find`` and ``findIndex`` stop at the answer); on something
     unknown any number of calls, and an unknown result."""
     if items is None or items is UNDEFINED:
         return [], [env]
+    if items is not UNKNOWN and not isinstance(items, (list, _Context, _Collection, _Marker, _Global)):
+        return [], [env]  # it has no such method
     if type(items) is not list:
-        ends, thrown = _any_number(lambda e: _invoke(fn, [UNKNOWN, UNKNOWN, UNKNOWN], e), [env])
+        ends, thrown = _any_number(lambda e: _parked(_start(fn, [UNKNOWN, UNKNOWN, UNKNOWN], e), e), [env])
         _lose(items)
         return [(e, UNKNOWN) for e in ends], [*thrown, env]  # it may not have the method
     thrown: list[_Env] = []
@@ -2333,14 +2764,18 @@ def _callback(method: str, items: object, fn: _Fn, env: _Env) -> Values:
             held = e.names[cell]
             if held is UNKNOWN:
                 # fn changed the list or what's in it: from here on it's followed as an unknown one
-                ends, err = _any_number(lambda e2: _invoke(fn, [UNKNOWN, UNKNOWN, UNKNOWN], e2), [e])
+                ends, err = _any_number(
+                    lambda e2: _parked(_start(fn, [UNKNOWN, UNKNOWN, UNKNOWN], e2), e2), [e]
+                )
                 thrown += err
                 done += [(e2, UNKNOWN) for e2 in ends]
                 continue
             now, results = held  # type: ignore[misc]
-            out, err = _invoke(fn, [now[index], float(index), now], e)
+            out, err = _parked(_start(fn, [now[index], float(index), now], e), e)
             thrown += err
             for e2, v in out:
+                if method == "forEach":
+                    e2 = _dropped(e2, v)
                 held = e2.names[cell]
                 if held is UNKNOWN:
                     _lose(v)
@@ -2368,15 +2803,27 @@ def _callback(method: str, items: object, fn: _Fn, env: _Env) -> Values:
         if answer is UNKNOWN:
             _lose(now)
         done.append((e, answer))
-    seen: set[tuple[str, str]] = set()
+    seen: set[object] = set()
     values: list[tuple[_Env, object]] = []
     for e, v in done:
         e = _without(e, [cell])
-        key = (e.key(), repr(v))
+        key = e.key(v)
         if key not in seen:
             seen.add(key)
             values.append((e, v))
     return _cap(values), [_without(e, [cell]) for e in thrown]
+
+
+def _dropped(env: _Env, value: object) -> _Env:
+    """``env`` when nothing keeps ``value``: a rejection nobody handles fails the step (a little
+    later: not before a ``process.exit``)."""
+    if not isinstance(value, _Promise) or value.ok:
+        return env
+    _UNHANDLED.append(True)
+    return replace(env, failed=True)
+
+
+_UNHANDLED: list[bool] = []  # not empty: some step failed that way
 
 
 def _any_number(call: Callable[[_Env], Values], envs: list[_Env]) -> tuple[list[_Env], list[_Env]]:
@@ -2404,10 +2851,16 @@ def _method_call(obj: object, name: str, args: list[object], env: _Env) -> Value
     result; anything else something unknown, and what it's given is no longer known."""
     if obj is None or obj is UNDEFINED:
         return [], [env]
+    if _lacks(obj, name):
+        return [], [_escape(env, args)]
     if isinstance(obj, dict) and isinstance(own := obj.get(name), _Fn):
-        return _invoke(own, args, env)
-    if isinstance(obj, _Fn):  # call, apply, bind
+        return _start(own, args, env)
+    if isinstance(obj, _Global):
+        return _call_known([*obj.path, name], args, env)
+    if isinstance(obj, (_Fn, _Promise)):  # call, apply, bind; then in a chain with ?.
         return _call_unknown(env, [obj, *args])
+    if name in _CALLBACKS and len(args) == 1 and isinstance(args[0], _Fn) and not isinstance(args, _Args):
+        return _callback(name, obj, args[0], env)
     value = UNKNOWN if isinstance(args, _Args) else _method(obj, name, args)
     fns = _reach(args)[1]
     if value is not UNKNOWN and not fns:
@@ -2451,7 +2904,7 @@ def _change_call(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Values:
         for e2, args in out:
             now = _current(e2, root, chain, keys)
             items = now[-1]
-            if type(items) is not list and not isinstance(items, _Collection):
+            if (type(items) is not list and not isinstance(items, _Collection)) or _lacks(items, method):
                 more, err = _method_call(items, method, args, e2)  # type: ignore[arg-type]
                 values += more
                 thrown += err
@@ -2557,17 +3010,67 @@ def _call_value(callee: _Node, arg_nodes: list[_Node], env: _Env) -> Values:
         fn, args = given[0], type(given)(given[1:])  # type: ignore[index]
         if member:
             more, err = _method_call(fn, str(callee.value), args, e)
-        elif isinstance(fn, _Fn):
-            more, err = _invoke(fn, args, e)
         else:
-            more, err = _call_unknown(e, [fn, *args])
+            more, err = _call_it(fn, args, e)
         values += more
         thrown += err
     return _cap(values), thrown
 
 
+def _may_end(callee: _Node) -> bool:
+    """Is there a ``?.`` in what's called, so that it may not be?"""
+    while callee.kind in ("member", "index", "call", "optmember"):
+        if callee.kind == "optmember" or (callee.kind in ("index", "call") and callee.value):
+            return True
+        callee = callee.children[0]
+    return False
+
+
+def _call_chain(node: _Node, env: _Env) -> Values:
+    """A call in a chain with ``?.``: nothing of it runs (the arguments neither) where the chain
+    ended before."""
+    callee, *arg_nodes = node.children
+    member = callee.kind in ("member", "optmember", "index")
+    if callee.kind == "index" and callee.children[1].kind != "literal":
+        raise Unsupported("a call of a computed key after ?.")
+    name = _property(callee.children[1].value) if callee.kind == "index" else callee.value
+    optional = callee.kind == "optmember" or (callee.kind == "index" and callee.value)
+    out, thrown = _eval(callee.children[0] if member else callee, env)
+    values: list[tuple[_Env, object]] = []
+    for e, held in out:
+        nullish = held is None or held is UNDEFINED
+        if held is _SHORT or (nullish and (optional or (node.value and not member))):
+            values.append((e, _SHORT))
+            continue
+        if node.value and member:
+            fn = _member(held, name) if not nullish else None
+            if fn is UNDEFINED or fn is None and not nullish:
+                values.append((e, _SHORT))
+                continue
+        if held is UNKNOWN and not _quiet(arg_nodes):
+            values.append((e, _SHORT))
+        given, err = _seq([_Node("literal", held), *arg_nodes], e, lambda vals: vals)
+        thrown += err
+        for e2, vals in given:
+            fn, args = vals[0], type(vals)(vals[1:])  # type: ignore[index]
+            more, err = _method_call(fn, str(name), args, e2) if member else _call_it(fn, args, e2)
+            values += more
+            thrown += err
+    return _cap(values), thrown
+
+
+def _call_it(fn: object, args: list[object], env: _Env) -> Values:
+    if isinstance(fn, _Fn):
+        return _start(fn, args, env)
+    if isinstance(fn, _Global):
+        return _call_known(list(fn.path), args, env)
+    return _call_unknown(env, [fn, *args])
+
+
 def _call(node: _Node, env: _Env) -> Values:
     callee, *arg_nodes = node.children
+    if node.value or _may_end(callee):
+        return _call_chain(node, env)
     literal_list = len(arg_nodes) == 1 and arg_nodes[0].kind == "array"
     if (callee.kind == "member" and str(callee.value) in _HANDLERS) or (
         literal_list and _callee_path(callee) == ["Promise", "allSettled"]
@@ -2608,13 +3111,18 @@ def _call(node: _Node, env: _Env) -> Values:
     if callee.kind == "member" and str(callee.value) in _CHANGES and env.has(_root(callee.children[0])):
         return _change_call(callee, arg_nodes, env)
     path = _callee_path(callee)
-    if callee.kind == "member" and (path is None or env.has(path[0])) and not _asks(path):
+    if callee.kind == "member" and (path is None or env.has(path[0])) and not _asks(path, env):
         return _call_value(callee, arg_nodes, env)
     out, thrown = _seq(list(arg_nodes), env, lambda vals: vals)
     values = []
     for e, args in out:
-        if len(path) == 1 and e.has(path[0]):  # type: ignore[arg-type,index]
-            more, err = _call_unknown(e, [e.get(path[0]), *args])  # type: ignore[index,misc]
+        held = e.get(path[0]) if e.has(path[0]) else None  # type: ignore[index]
+        if path[0] == "core" and held is UNKNOWN and path[-1] in ("setFailed", "setOutput"):  # type: ignore[index]
+            # taken for the real one, but only as something that may be
+            more, err = _call_known(path, args, e)  # type: ignore[arg-type]
+            more.append((e, UNKNOWN))
+        elif len(path) == 1 and e.has(path[0]):  # type: ignore[arg-type,index]
+            more, err = _call_it(e.get(path[0]), args, e)  # type: ignore[index]
         else:
             more, err = _call_known(path, args, e)  # type: ignore[arg-type]
         values += more
@@ -2622,10 +3130,12 @@ def _call(node: _Node, env: _Env) -> Values:
     return _cap(values), thrown
 
 
-def _asks(path: list[str] | None) -> bool:
+def _asks(path: list[str] | None, env: _Env) -> bool:
     """A call of ``github``, ``core`` or ``console`` passed on under its own name (a parameter of
     ``async ({ github, core }) => ...``)."""
-    return path is not None and path[0] in ("github", "core", "console")
+    if path is not None and path[0] == "core":
+        return env.get("core") is UNKNOWN
+    return path is not None and path[0] in ("github", "console")
 
 
 def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values:
@@ -2634,11 +3144,22 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
             raise Unsupported("setOutput with an unknown name")
         if path != ["core", "setFailed"]:
             return _call_unknown(env, args, not (path and _gentle(path)))
+    if path == ["eval"]:  # it can write every name it sees
+        cells = [c for c in env.scope.values() if c.name != "context" and env.names.get(c) is not _UNSET]
+        _LOOSE.update(env.scope.values())
+        return _call_unknown(_unknown(env, [c for c in cells if c in env.names]), args)
+    if path == ["require"] and args == ["@actions/core"]:
+        return [(env, _Global(("core",)))], []
     if path == ["core", "group"] and len(args) == 2 and isinstance(args[1], _Fn):
-        # It awaits the function and gives (or throws) what that does.
-        out, thrown = _invoke(args[1], [], env)
-        fulfilled, rejected = _unwrap(out)
-        return fulfilled, thrown + rejected
+        # It awaits the function: its promise has the outcome of that.
+        out, thrown = _start(args[1], [], env)
+        settled: list[tuple[_Env, object]] = [
+            (e, v if isinstance(v, _Promise) else _Promise(True, v)) for e, v in out
+        ]
+        for e in thrown:
+            e2, reason = e.caught()
+            settled.append((e2, _Promise(False, reason)))
+        return settled, []
     if path == ["Object", "assign"] and args:
         if args[0] is None or args[0] is UNDEFINED:
             return [], [env]
@@ -2646,11 +3167,11 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
         return [(_spoil(env, [args[0]]), UNKNOWN)], []
     if path in (["core", "setFailed"],):
         return [(replace(env, failed=True), UNDEFINED)], []
-    if path == ["core", "setOutput"] and len(args) >= 2:
+    if path == ["core", "setOutput"] and args:
         name = args[0]
         if not isinstance(name, str):
             raise Unsupported("setOutput with an unknown name")
-        text = UNKNOWN if name in _LOOSE_OUTPUTS else _output_text(args[1])
+        text = UNKNOWN if name in _LOOSE_OUTPUTS else _output_text(args[1] if len(args) > 1 else UNDEFINED)
         outputs = {**env.outputs, name: text}
         return [(replace(env, outputs=outputs), UNDEFINED)], []
     if path and path[0] in ("core", "console") and path[-1] in (
@@ -2664,7 +3185,7 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
     if path in (["Boolean"],):
         t = _truthy(args[0]) if args else False
         return [(env, UNKNOWN if t is None else t)], []
-    if path == ["JSON", "stringify"] and args:
+    if path == ["JSON", "stringify"] and len(args) == 1:
         return [(env, _json(args[0]))], []
     if path == ["Promise", "all"] and args and isinstance(args[0], list):
         # `await` changes nothing here: the calls in the list already ran (and may have thrown);
@@ -2684,6 +3205,9 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
     if path and len(path) == 2 and path[0] == "Object" and path[1] in ("keys", "values", "entries"):
         obj = args[0] if args else UNDEFINED
         if isinstance(obj, dict) and not isinstance(obj, _Context):
+            if not _ordered(obj):
+                _lose(obj)
+                return [(env, UNKNOWN)], []
             pairs = list(obj.items())
             listed = {
                 "keys": [k for k, _ in pairs],
@@ -2712,7 +3236,7 @@ def _call_known(path: list[str] | None, args: list[object], env: _Env) -> Values
         env = _escape(env, args, False)
         if path[0] not in _ANSWERS:
             _lose(args)
-        return [(env, UNKNOWN)], [env]
+        return [(env, _Context() if path[:2] == ["github", "rest"] else UNKNOWN)], [env]
     return _call_unknown(env, args)
 
 
@@ -2732,7 +3256,8 @@ def _settle(node: _Node, env: _Env) -> Settled:
     function) is followed in its place."""
     fulfilled, rejected, thrown = _settle_raw(node, env)
     out, more = _unwrap(fulfilled)
-    return out, rejected + more, thrown
+    out2, more2 = _unwrap(out)  # (a promise for a promise)
+    return out2, rejected + more + more2, thrown
 
 
 def _settle_raw(node: _Node, env: _Env) -> Settled:
@@ -2764,6 +3289,7 @@ def _settle_raw(node: _Node, env: _Env) -> Settled:
             and path[-1] not in _CALLBACKS | _HANDLERS | _STRING_METHODS
             and path[-1] not in ("includes", "indexOf", "startsWith", "endsWith")
             and not isinstance(held, (_Fn, _Collection))
+            and (not env.has(path[0]) or _asks(path, env))
         ):
             args_out, thrown = _seq(list(arg_nodes), env, lambda vals: vals)
             fulfilled: list[tuple[_Env, object]] = []
@@ -2773,31 +3299,28 @@ def _settle_raw(node: _Node, env: _Env) -> Settled:
                 fulfilled += out
                 rejected += err
             return fulfilled, rejected, thrown
-    out, thrown = _eval(node, env)
+    out, thrown = _call(node, env) if node.kind == "call" else _eval_now(node, env)
     return out, [e for e, v in out if v is UNKNOWN], thrown
 
 
 def _kept(node: _Node, env: _Env) -> bool:
-    """Is ``node`` (not awaited) a promise worth keeping: a ``github`` API call, a ``Promise``
-    call, a ``.then``/``.catch``/``.finally`` chain or a call to an ``async`` function of the
-    script? Other calls (``require``, ``exec.exec``) stay values."""
-    if node.kind != "call":
-        return False
+    """Does ``node`` give a promise that ``_settle`` follows: a ``github`` API call, a ``Promise``
+    call or a ``.then``/``.catch``/``.finally`` chain? (An ``async`` function of the script gives
+    one too, see ``_start``; other calls, like ``exec.exec``, are taken as awaited.)"""
     callee = node.children[0]
+    if node.value or _may_end(callee):
+        return False
     if callee.kind == "member" and str(callee.value) in _HANDLERS:
         return True
-    if callee.kind == "function":
-        return bool(callee.children[3])  # (params, body, is_block, is_async)
     path = _callee_path(callee)
-    if not path:
+    if not path or len(path) < 2:
         return False
-    held = env.get(path[0])
-    if len(path) == 1:
-        return isinstance(held, _Fn) and held.is_async
-    if held is not None and held is not UNKNOWN:
+    if (held := env.get(path[0])) is not None and held is not UNKNOWN:
         return False  # a name of the script's own, not the github or Promise global (an
         # unknown value: the global passed on, as in `async ({ github }) => ...`)
-    return path[0] == "github" or (len(path) == 2 and path == ["Promise", path[1]] and path[1] in _KEEP)
+    if path[0] == "github":
+        return path[-1] not in _READING
+    return len(path) == 2 and path[0] == "Promise" and path[1] in _KEEP
 
 
 _KEEP = {"resolve", "reject", "all", "allSettled"}
@@ -2828,8 +3351,8 @@ def _handler(fn: object, args: list[object], env: _Env) -> Settled | None:
     if isinstance(fn, _Fn):
         out, err = _invoke(fn, args, env)
         return out, err, []  # what the handler throws rejects the new promise
-    if fn is UNKNOWN:
-        return *_call_unknown(env, args), []
+    if fn is UNKNOWN or isinstance(fn, _Global):
+        return *_call_it(fn, args, env), []
     return None
 
 
@@ -2877,17 +3400,38 @@ def _handle(method: str, obj: _Node, arg_nodes: list[_Node], env: _Env) -> Settl
     return _cap(out_f), out_r, thrown
 
 
+def _settle_item(items: list[_Node], n: int, env: _Env) -> Settled:
+    """``_settle`` for ``items[n]`` of a ``Promise.all([...])``: what's still running in it runs
+    while the others do, unless they can't tell."""
+    item = items[n]
+    ran: list[_Fn] = []
+    _RUNNING.append(ran)
+    try:
+        fulfilled, rejected, thrown = _settle(item, env)
+    finally:
+        _RUNNING.pop()
+    if not ran or all(_quiet(other) for other in items[:n] + items[n + 1 :]):
+        return fulfilled, rejected, thrown
+    fns = tuple(dict.fromkeys(ran))
+    outcomes = [(e, _Promise(True, v, fns)) for e, v in fulfilled]
+    for e in rejected:
+        e2, reason = e.caught()
+        outcomes.append((e2, _Promise(False, reason, fns)))
+    after = [late for e, p in outcomes for late in _later(e, p, env)]
+    return *_unwrap(after), thrown
+
+
 def _all_settled(items: list[_Node], env: _Env) -> Settled:
     """``Promise.allSettled([...])``: never rejects; each element is ``{ status: 'fulfilled',
     value }`` or ``{ status: 'rejected', reason }``."""
     states: list[tuple[_Env, list[object]]] = [(env, [])]
     thrown: list[_Env] = []
-    for item in items:
+    for n, item in enumerate(items):
         if item.kind == "spread":
             raise Unsupported("a spread in Promise.allSettled")
         nxt: list[tuple[_Env, list[object]]] = []
         for e, vals in states:
-            fulfilled, rejected, err = _settle(item, e)
+            fulfilled, rejected, err = _settle_item(items, n, e)
             thrown += err
             nxt += [(e2, [*vals, {"status": "fulfilled", "value": v}]) for e2, v in fulfilled]
             for e2 in rejected:
@@ -2909,12 +3453,12 @@ def _all(items: list[_Node], env: _Env) -> Settled:
     element is still evaluated: the list is built before ``Promise.all`` runs)."""
     states: list[tuple[_Env, list[object], list[object]]] = [(env, [], [])]
     thrown: list[_Env] = []
-    for item in items:
+    for n, item in enumerate(items):
         if item.kind == "spread":
             raise Unsupported("a spread in Promise.all")
         nxt: list[tuple[_Env, list[object], list[object]]] = []
         for e, vals, reasons in states:
-            fulfilled, rejected, err = _settle(item, e)
+            fulfilled, rejected, err = _settle_item(items, n, e)
             thrown += err
             nxt += [(e2, [*vals, v], reasons) for e2, v in fulfilled]
             for e2 in rejected:
@@ -2931,13 +3475,19 @@ def _exit(node: _Node, env: _Env) -> list[_End] | None:
     call = node.children[0] if node.kind == "unary" and node.value == "await" else node
     if call.kind != "call" or _callee_path(call.children[0]) != ["process", "exit"]:
         return None
-    out, thrown = _seq(list(call.children[1:]), env, lambda vals: vals[0] if vals else 0.0)
+    if env.has("process") or len(call.children) > 2 or any(n.kind == "spread" for n in call.children):
+        raise Unsupported("a process.exit of its own")
+    out, thrown = _seq(list(call.children[1:]), env, lambda vals: vals[0] if vals else UNDEFINED)
     ends = [_End("throw", e) for e in thrown]
     for e, code in out:
-        if isinstance(code, float):
-            ends.append(_End("exit_ok" if code == 0 else "exit_fail", e))
+        if code is UNDEFINED:  # the step fails if core.setFailed was called
+            ends.append(_End("exit_ok", e))
+            if _UNHANDLED:
+                ends.append(_End("exit_ok", replace(e, failed=False)))
+        elif isinstance(code, float):
+            ends.append(_End("exit_ok" if code == 0 else "exit_fail", replace(e, failed=False)))
         else:
-            ends += [_End("exit_ok", e), _End("exit_fail", e)]
+            ends += [_End("exit_ok", replace(e, failed=False)), _End("exit_fail", e)]
     return ends
 
 
@@ -2946,7 +3496,7 @@ def _dedupe(ends: list[_End]) -> list[_End]:
         return list(ends)  # nothing to compare (the most common case, and keys are slow)
     seen, out = set(), []
     for end in ends:
-        key = (end.kind, end.env.key(), repr(end.value))
+        key = (end.kind, end.env.key(end.value))
         if key not in seen:
             seen.add(key)
             out.append(end)
@@ -2962,7 +3512,12 @@ def _block(body: list[_Node], envs: list[_Env], last: bool = False) -> list[_End
     for stmt in body:
         if stmt.kind == "fundecl":
             name = str(stmt.value)
-            if any((cell := e.scope.get(name)) is None or cell.word != "var" for e in current):
+            word = (
+                "let"
+                if stmt.children[3] and envs and envs[0].names.get(envs[0].scope.get(name)) is _UNSET
+                else "var"
+            )  # type: ignore[arg-type]
+            if any((cell := e.scope.get(name)) is None or cell.word != word for e in current):
                 raise Unsupported("a function statement in a block with the name of another")
             current = [e.with_name(name, _Fn(stmt, e)) for e in current]
     for stmt in body:
@@ -2983,12 +3538,14 @@ def _block(body: list[_Node], envs: list[_Env], last: bool = False) -> list[_End
     return _dedupe(ends + [_End("normal", e) for e in current])
 
 
-def _declared(body: list[_Node]) -> dict[str, str]:
+def _declared(body: list[_Node], nested: bool = False) -> dict[str, str]:
     """The names a block declares with ``const``/``let`` itself (not the ones of blocks or
     functions inside it), each with that word: they are the block's own (``var`` and function
-    statements aren't)."""
+    statements aren't, but in a ``nested`` block an ``async`` function is)."""
     names: dict[str, str] = {}
     for stmt in body:
+        if nested and stmt.kind == "fundecl" and stmt.children[3]:
+            names[str(stmt.value)] = "let"
         if stmt.kind != "block":
             continue
         for decl in stmt.value:  # type: ignore[union-attr]
@@ -2999,7 +3556,7 @@ def _declared(body: list[_Node]) -> dict[str, str]:
 
 def _body(body: list[_Node], envs: list[_Env]) -> list[_End]:
     """Runs a block (``{ }``, a branch, a loop body, ``try``/``finally``) with its own names."""
-    return _scoped(_declared(body), envs, lambda inner: _block(body, inner))
+    return _scoped(_declared(body, True), envs, lambda inner: _block(body, inner))
 
 
 def _scoped(names: dict[str, str], envs: list[_Env], run: Callable[[list[_Env]], list[_End]]) -> list[_End]:
@@ -3037,7 +3594,10 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         own = _declared([init]) if init is not None and init.kind == "block" else {}
         return _scoped(own, [env], lambda envs: _loop(stmt, envs[0], own))
     if kind == "expr":
-        out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
+        run_it = _eval_now if stmt is _FINAL[0] else _eval
+        out, thrown = run_it(stmt.value, env)  # type: ignore[arg-type]
+        if stmt.value.kind in ("call", "chain"):  # type: ignore[union-attr]
+            out = [(_dropped(e, v), v) for e, v in out]
         return [_End("normal", e) for e, _ in out] + [_End("throw", e) for e in thrown]
     if kind == "declare":
         target = stmt.children[0]
@@ -3045,16 +3605,14 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
             if stmt.children[1] == "var":
                 return [_End("normal", env)]  # undefined since the function started, or as it is
             return [_End("normal", _bind(target, UNDEFINED, env))]
-        if target.kind == "name" and _kept(stmt.value, env):  # type: ignore[arg-type]
-            kept, thrown = _promised(stmt.value, env)  # type: ignore[arg-type]
-            ends = [_End("throw", e) for e in thrown]
-            return ends + [_End("normal", _bind(target, p, e)) for e, p in kept]
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
         ends = [_End("throw", e) for e in thrown]
         for e, v in out:
             try:
                 ends.append(_End("normal", _bind(target, v, e)))
             except _Throw:
+                for name in _names(target):  # the ones before it are set
+                    e = e.with_name(name, UNKNOWN)
                 ends.append(_End("throw", e))
         return ends
     if kind == "if":
@@ -3071,7 +3629,7 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
     if kind == "return":
         if stmt.value is None:
             return [_End("return", env, UNDEFINED)]
-        out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
+        out, thrown = _eval_now(stmt.value, env)  # type: ignore[arg-type]
         return [_End("return", e, v) for e, v in out] + [_End("throw", e) for e in thrown]
     if kind == "throw":
         out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
@@ -3082,7 +3640,7 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         if handler is not None:
             caught = [end.env for end in ends if end.kind == "throw"]
             ends = [end for end in ends if end.kind != "throw"]
-            own = _declared(handler) | ({str(name): "let"} if name else {})
+            own = _declared(handler, True) | ({str(name): "let"} if name else {})
             for e in caught:
                 e, reason = e.caught()
                 # the catch name is the handler's, like its own const/let
@@ -3096,13 +3654,24 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         if final is not None:
             finished: list[_End] = []
             for end in ends:
+                if end.kind.startswith("exit"):
+                    finished.append(end)  # the process is gone
+                    continue
+                if isinstance(end.value, _Promise) and end.value.fns:
+                    raise Unsupported("a finally that runs while a returned promise does")
                 env_in, reason = end.env.caught()
+                # what's returned or thrown waits, and finally may change it
+                cell = _Cell("(waiting)", "var")
+                env_in = replace(env_in, names={**env_in.names, cell: [end.value, reason]})
                 after = _body(final, [env_in])
                 for f in after:
+                    held = f.env.names[cell]
+                    value, reason = held if isinstance(held, list) else (UNKNOWN, UNKNOWN)
+                    f = _End(f.kind, _without(f.env, [cell]), f.value)
                     # finally falls through: the earlier end stands (a throw with what it threw),
                     # with the new state
                     if f.kind == "normal":
-                        finished.append(_End(end.kind, f.env.throwing(reason), end.value))
+                        finished.append(_End(end.kind, f.env.throwing(reason), value))
                     else:
                         finished.append(f)
             ends = finished
@@ -3137,25 +3706,40 @@ def _for_of(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
         except _Throw:
             ends.append(_End("throw", start))
             continue
+        starts = [start]
         if isinstance(items, list):
-            current = [start]
-            for item in items:
+            # The list (or Map) waits in a cell: once the body changes it, what comes next isn't
+            # known.
+            cell = _Cell("(waiting)", "var")
+            current = [replace(start, names={**start.names, cell: [items, value]})]
+            starts = []
+            for n in range(len(items)):
                 again: list[_Env] = []
-                for end in each(current, item):
-                    if end.kind in ("normal", "continue"):
-                        again.append(end.env)
-                    elif end.kind == "break":
-                        ends.append(_End("normal", end.env))
-                    else:
-                        ends.append(end)
+                for e in current:
+                    held = e.names[cell]
+                    if not isinstance(held, list):
+                        starts.append(_without(e, [cell]))
+                        continue
+                    for end in each([e], held[0][n]):
+                        if end.kind in ("normal", "continue"):
+                            again.append(end.env)
+                            continue
+                        kind = "normal" if end.kind == "break" else end.kind
+                        ends.append(_End(kind, _without(end.env, [cell]), end.value))
                 current = [e.env for e in _dedupe([_End("normal", e) for e in again])]
-            ends += [_End("normal", e) for e in current]
-            continue
+            for e in current:
+                (ends if isinstance(e.names[cell], list) else starts).append(
+                    _End("normal", _without(e, [cell]))
+                    if isinstance(e.names[cell], list)
+                    else _without(e, [cell])
+                )
+            if not starts:
+                continue
         history: dict[str | _Cell, set[str]] = {}
         seen: set[object] = set()
         mark = _fresh()
-        current = _unseen(_widen([start], history, mark), seen)
-        ends.append(_End("normal", start))
+        current = _unseen(_widen(starts, history, mark), seen)
+        ends += [_End("normal", e) for e in starts]
         for _ in range(_MAX_ROUNDS):
             fresh: list[_Env] = []
             for end in each(current, UNKNOWN):

@@ -29,9 +29,30 @@ if (!ok) core.setFailed('no')
   `every`, `find` and `findIndex` stop at the answer.
 - An object or a function read with an unknown key (`o[key].ok = true`, `handlers[key]()`).
 
-Also followed now: spread of a known list (`[...list]`, `f(...args)`), `delete`, `clear` and
-`size` of a Map or Set, and a `Set` of two people who may be the same one. A script that takes
-too long to follow is given up on.
+### The evaluator is tested against Node
+
+`scripts/differential.py` makes random scripts, runs them in Node and in the evaluator and shows
+where the evaluator says "fails" and Node passes, or where the outputs differ. A short run is part
+of the tests. What it found, and what reading the code next to it found, is fixed:
+
+- An `async` function called without `await` gives a promise, which is true: a check like
+  `if (!isAllowed(user))` that forgot the `await` never stops anyone, and is reported now. What
+  such a function does after its first `await` happens later.
+- `process.exit(0)` and `process.exitCode = 0` after `core.setFailed` pass the step.
+- Reading a property of something that may be undefined may throw, and so does a method the value
+  doesn't have.
+- Two paths that differ only in which names see the same object were taken as one.
+- `a?.b.c` ends as a whole where `a` is undefined.
+- `core` and its functions under another name (`const { setOutput } = core`).
+- The `result` output is what the script returns, also when the script set `result` itself
+  (github-script writes it last).
+- `'1' == 1`, `'abc'[0]`, `o[1]`, `includes(x, from)`, `JSON.stringify` with more arguments or
+  text that isn't ASCII, and the like.
+
+Also followed now: `||=`, `&&=`, `??=`, `+=`, `-=` and `*=`, `typeof`, `-` and `*`, and spread of a
+known list (`[...list]`, `f(...args)`), `delete`, `clear` and `size` of a Map or Set, `f().x = v`,
+and a `Set` of two people who may be the same one. A script that takes too long to follow is given
+up on.
 
 ## v0.46.0 — WG010: functions see the names where they were written in github-script checks (2026-12-22)
 

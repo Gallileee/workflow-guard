@@ -1315,6 +1315,18 @@ def test_a_github_script_that_fails_on_a_no_is_a_stop():
     assert wg010(on_comment(*script, *CHECKOUT_PR)) == []
 
 
+@pytest.mark.parametrize(("call", "stops"), [("canWrite()", False), ("(await canWrite())", True)])
+def test_a_check_that_forgets_to_await_its_answer_is_no_stop(call, stops):
+    script = github_script(
+        "const canWrite = async () => {",
+        *(f"  {line}" for line in ASK_JS),
+        "  return data.permission === 'admin'",
+        "}",
+        f"if (!{call}) core.setFailed('no')",  # a promise is always true
+    )
+    assert (wg010(on_comment(*script, *CHECKOUT_PR)) == []) is stops
+
+
 @pytest.mark.parametrize(
     ("cond", "covered"),
     [
