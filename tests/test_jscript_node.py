@@ -144,27 +144,44 @@ SCRIPTS = [
     "if (!ok) core.setFailed('no')",
     "let s = 'a'\ns.x = 1\ncore.setOutput('s', s)",
     "core.setOutput('result', 'y')",
+    # for await: what the list holds is awaited, and may reject.
+    "let n = 0\nfor await (const x of [1, 2]) n += x\ncore.setOutput('n', n)",
+    "let ok = true\nfor await (const x of context.payload.list) ok = false\nif (!ok) core.setFailed('no')",
+    "let ok = false\nconst f = async () => { for await (const x of [1]) {} ok = true }\nf()\n"
+    "if (ok) core.setFailed('no')",
+    "let ok = false\ntry { for await (const x of null) {} } catch { ok = true }\n"
+    "if (!ok) core.setFailed('no')",
     # switch: where it starts, falls through and ends.
-    "let n = 0\nswitch (1) { case 1: n += 1; case 2: n += 10; break; case 3: n += 100 }\ncore.setOutput('n', n)",
-    "let n = 0\nswitch (3) { default: n += 1; case 1: n += 10; break; case 2: n += 100 }\ncore.setOutput('n', n)",
-    "let n = 0\nswitch (2) { default: n += 1; case 1: n += 10; break; case 2: n += 100 }\ncore.setOutput('n', n)",
+    "let n = 0\nswitch (1) { case 1: n += 1; case 2: n += 10; break; case 3: n += 100 }\n"
+    "core.setOutput('n', n)",
+    "let n = 0\nswitch (3) { default: n += 1; case 1: n += 10; break; case 2: n += 100 }\n"
+    "core.setOutput('n', n)",
+    "let n = 0\nswitch (2) { default: n += 1; case 1: n += 10; break; case 2: n += 100 }\n"
+    "core.setOutput('n', n)",
     "let n = 0\nswitch (4) { case 1: n += 1 }\ncore.setOutput('n', n)",
     "let n = 0\nswitch ('1') { case 1: n += 1; break; case '1': n += 10 }\ncore.setOutput('n', n)",
     "let n = 0\nswitch (NaN) { case NaN: n += 1; break; default: n += 10 }\ncore.setOutput('n', n)",
-    "let n = 0\nswitch (context.payload.key) { case 'a': n += 1; case 'b': n += 10; break; default: n += 100 }\ncore.setOutput('n', n)",
+    "let n = 0\nconst k = context.payload.key\n"
+    "switch (k) { case 'a': n += 1; case 'b': n += 10; break; default: n += 100 }\ncore.setOutput('n', n)",
     "let n = 0\nswitch (1) { case (n++, 0): case (n++, 1): case (n++, 1): }\ncore.setOutput('n', n)",
     "let n = 0\nswitch (n) { case (n = 5): n = 7; break; case 0: n = 9 }\ncore.setOutput('n', n)",
-    "let n = 0\nconst o = {}\nswitch (o) { case (o.x = 1, {}): n = 1; break; case o: n = 2 }\ncore.setOutput('n', n)",
-    "let n = 0\nfor (const x of [1, 2, 3]) switch (x) { case 1: continue; case 2: break; default: n += x }\ncore.setOutput('n', n)",
-    "let n = 0\nfor (const x of [1, 2, 3]) { switch (x) { case 2: continue } n += x }\ncore.setOutput('n', n)",
+    "let n = 0\nconst o = {}\nswitch (o) { case (o.x = 1, {}): n = 1; break; case o: n = 2 }\n"
+    "core.setOutput('n', n)",
+    "let n = 0\nfor (const x of [1, 2, 3]) switch (x) { case 1: continue; case 2: break; default: n += x }\n"
+    "core.setOutput('n', n)",
+    "let n = 0\nfor (const x of [1, 2, 3]) { switch (x) { case 2: continue } n += x }\n"
+    "core.setOutput('n', n)",
     "let n = 0\nlet x = 1\nswitch (x) { case 1: let x = 5; n = x }\nn += x\ncore.setOutput('n', n)",
-    "let n = 0\nlet x = 1\ntry { switch (2) { case 1: let x; break; case 2: n = x } } catch { n = 9 }\ncore.setOutput('n', n)",
-    "let n = 0\nlet x = 1\ntry { switch (1) { case x: let x = 1; n = 1 } } catch { n = 9 }\ncore.setOutput('n', n)",
+    "let n = 0\nlet x = 1\ntry { switch (2) { case 1: let x; break; case 2: n = x } } catch { n = 9 }\n"
+    "core.setOutput('n', n)",
+    "let n = 0\nlet x = 1\ntry { switch (1) { case x: let x = 1; n = 1 } } catch { n = 9 }\n"
+    "core.setOutput('n', n)",
     "let n = 0\nlet x = 1\nswitch (x) { case 1: { let x = 2; n = x } }\ncore.setOutput('n', n)",
     "let n = 0\ntry { switch (null.a) { default: n = 1 } } catch { n = 9 }\ncore.setOutput('n', n)",
     "let n = 0\nswitch (1) { case 1: var v = 3 }\nn = v\ncore.setOutput('n', n)",
     "let n = 0\nswitch (0) { case 1: var v = 3 }\nn = String(v)\ncore.setOutput('n', n)",
-    "let n = 0\nconst fs = []\nswitch (1) { case 1: let y = 1; fs.push(() => y); y = 2 }\nn = fs[0]()\ncore.setOutput('n', n)",
+    "let n = 0\nconst fs = []\nswitch (1) { case 1: let y = 1; fs.push(() => y); y = 2 }\nn = fs[0]()\n"
+    "core.setOutput('n', n)",
     "let n = 0\nswitch (1) { case 1: try { break } finally { n = 4 } case 2: n = 5 }\ncore.setOutput('n', n)",
     "let n = 0\nswitch ('a') { case /a/.test('a') ? 'a' : 'b': n = 1 }\ncore.setOutput('n', n)",
 ]
@@ -188,6 +205,7 @@ def test_scripts_that_could_come_out_wrong():
         "core.setFailed('no')\nconst { exit } = process\nexit(0)",
         "const c = core\nc.setFailed = () => {}\ncore.setFailed('no')",
         "core.setOutput('a', 010)",
+        "for await (const x of [Promise.resolve(1)]) core.setOutput('a', x)",
         "'use strict'\nlet ok = false\ntry { zz = 1 } catch { ok = true }\nif (!ok) core.setFailed('no')",
     ],
 )
@@ -209,6 +227,7 @@ def test_given_up_on(script):
         "const check = async (l) => { await 0; return l === 'admin' }\n"
         "const [a, b] = await Promise.all([check('read'), check('none')])\n"
         "if (!a && !b) core.setFailed('no')",
+        "switch (1) { case true: break; case '1': break; default: core.setFailed('no') }",
         "let s = 'a'\ns += 'b'\nif (s === 'ab') core.setFailed('no')",
         "let x\nx ??= 5\nx &&= 7\nif (x === 7) core.setFailed('no')",
         "if (typeof 'a' === 'string') core.setFailed('no')",

@@ -591,9 +591,13 @@ class _Parser:
         return _Node("switch", subject, tuple(cases))
 
     def for_loop(self) -> _Node:
-        """``for (const x of items)`` (a ``forof`` node) or ``for (init; test; update)`` (a
-        ``loop`` node with (init, test, update, body), each of the first three may be None)."""
+        """``for (const x of items)`` (a ``forof`` node; its last child: is it ``for await``?) or
+        ``for (init; test; update)`` (a ``loop`` node with (init, test, update, body), each of the
+        first three may be None)."""
         self.take("for")
+        awaits = self.is_name("await")
+        if awaits:
+            self.i += 1
         self.take("(")
         start = self.i
         if self.is_name("const", "let", "var"):
@@ -603,10 +607,12 @@ class _Parser:
                 self.i += 1
                 iterable = self.expression()
                 self.take(")")
-                return _Node("forof", target, (iterable, self.body(), word))
+                return _Node("forof", target, (iterable, self.body(), word, awaits))
             if self.is_name("in"):
                 raise Unsupported("for...in")
             self.i = start
+        if awaits:
+            raise Unsupported("for await without of")
         init = None
         if self.is_name("const", "let", "var"):
             word = str(self.take().value)
@@ -1047,9 +1053,9 @@ class _Env:
         )
 
 
-def _shape(value: object, seen: dict[int, int]) -> object:
+def _shape(value: object, seen: dict[int, int], inside: bool = False) -> object:
     """``value`` with each object numbered the first time and only its number after; equal for
-    values the script can't tell apart."""
+    values the script can't tell apart. ``inside``: also what's in ``context`` or an answer."""
     kind = type(value)
     if kind is str:
         return value
@@ -1057,15 +1063,21 @@ def _shape(value: object, seen: dict[int, int]) -> object:
         return (kind, repr(value) if kind is float else value)
     if (n := seen.get(id(value))) is not None:
         return n
-    if kind is _Context and value:
+    if kind is _Context and value and not inside:
         return kind, id(value)  # never changed, so what's in it needn't be looked at
     n = seen[id(value)] = len(seen)
     _spend(len(_inside(value)) >> 4)
     if isinstance(value, dict):
-        return n, kind, tuple(value), tuple([_shape(v, seen) for v in value.values()])
+        return n, kind, tuple(value), tuple([_shape(v, seen, inside) for v in value.values()])
     more = value.kind if isinstance(value, _Collection) else getattr(value, "ok", None)
     more = (more, getattr(value, "hangs", False))
-    return n, kind, more, tuple([_shape(v, seen) for v in _inside(value)])
+    return n, kind, more, tuple([_shape(v, seen, inside) for v in _inside(value)])
+
+
+def _content(value: object) -> object:
+    """Equal for values that look the same. (Not ``repr``: the text of ``x = [x, x]`` doubles
+    each time, and a script could fill the memory with it.)"""
+    return _shape(value, {}, True)
 
 
 class _Fn:
@@ -2019,6 +2031,8 @@ def _waits(fn: _Fn) -> bool:
         elif isinstance(node, _Node) and node.kind not in ("function", "fundecl"):
             if node.kind == "unary" and node.value == "await":
                 return True
+            if node.kind == "forof" and node.children[3]:
+                return True
             todo += [node.value, *node.children]
     return False
 
@@ -2359,6 +2373,7 @@ def _references(values: list[object], targets: list[object]) -> dict[int, int]:
     counts: dict[int, int] = {}
     seen: set[int] = set()
     todo = list(values)
+    looked = len(todo)
     while todo:
         v = todo.pop()
         origin = id(_origin(v))
@@ -2367,8 +2382,9 @@ def _references(values: list[object], targets: list[object]) -> dict[int, int]:
         if id(v) in seen:
             continue
         seen.add(id(v))
-        todo += _inside(v)
-    _spend(len(seen) >> 4)
+        todo += (held := _inside(v))
+        looked += len(held)
+    _spend(looked >> 4)
     return counts
 
 
@@ -2405,6 +2421,7 @@ def _reach(values: Iterable[object]) -> tuple[list[object], list[_Fn]]:
     fns: list[_Fn] = []
     seen: set[int] = set()
     todo = list(values)
+    looked = len(todo)
     while todo:
         v = todo.pop()
         if id(v) in seen:
@@ -2414,8 +2431,9 @@ def _reach(values: Iterable[object]) -> tuple[list[object], list[_Fn]]:
             fns.append(v)
         elif isinstance(v, (dict, list, _Collection)) and (type(v) is not _Context):
             objects.append(v)
-        todo += _inside(v)
-    _spend(len(seen) >> 4)
+        todo += (held := _inside(v))
+        looked += len(held)
+    _spend(looked >> 4)
     return objects, fns
 
 
@@ -2771,17 +2789,19 @@ def _leave(env: _Env, scope: dict[str, _Cell], mark: int, value: object = None) 
         return replace(env, scope=scope)
     todo = [v for c, v in env.names.items() if c not in own] + [value, env.reason]
     seen: set[int] = set()
+    looked = len(todo)
     while todo:
         v = todo.pop()
         if id(v) in seen:
             continue
         seen.add(id(v))
-        todo += _inside(v)
+        todo += (held := _inside(v))
+        looked += len(held)
         if isinstance(v, _Fn):
             kept = own & set(v.scope.values())
             own -= kept
             todo += [env.names[c] for c in kept]
-    _spend(len(seen) >> 4)
+    _spend(looked >> 4)
     return replace(env, names={c: v for c, v in env.names.items() if c not in own}, scope=scope)
 
 
@@ -2962,7 +2982,7 @@ _UNHANDLED: list[bool] = []  # not empty: some step failed that way
 
 def _any_number(call: Callable[[_Env], Values], envs: list[_Env]) -> tuple[list[_Env], list[_Env]]:
     """The states after ``call`` ran any number of times (also never), and the ones it throws in."""
-    history: dict[str | _Cell, set[str]] = {}
+    history: dict[str | _Cell, set[object]] = {}
     seen: set[object] = set()
     mark = _fresh()
     ends, thrown = list(envs), []
@@ -3555,10 +3575,17 @@ def _kept(node: _Node, env: _Env) -> bool:
         return False  # a name of the script's own, not the github or Promise global (an
         # unknown value: the global passed on, as in `async ({ github }) => ...`)
     if path[0] == "github":
-        return path[1] == "rest" or path[-1] not in _READING
+        # Not every call of Octokit gives a promise: `github.paginate.iterator(...)`,
+        # `github.rest.issues.get.endpoint(...)` and what isn't known here may give anything.
+        if len(path) == 2:
+            return path[1] in _OCTOKIT
+        if path[1] == "rest":
+            return len(path) == 4
+        return len(path) == 3 and path[1] not in _OCTOKIT | {"hook", "log"} and path[2] not in _READING
     return len(path) == 2 and path[0] == "Promise" and path[1] in _KEEP
 
 
+_OCTOKIT = {"request", "graphql", "paginate"}  # functions, with others on them
 _KEEP = {"resolve", "reject", "all", "allSettled"}
 
 
@@ -3701,7 +3728,7 @@ def _all_settled(items: list[_Node], env: _Env) -> Settled:
 def _first_reason(reasons: list[object]) -> object:
     """Why ``Promise.all`` rejects: the reason, or UNKNOWN if two differ (the first to settle
     wins, and that depends on timing)."""
-    same = all(r is reasons[0] or repr(r) == repr(reasons[0]) for r in reasons)
+    same = all(r is reasons[0] or _content(r) == _content(reasons[0]) for r in reasons)
     return reasons[0] if same else UNKNOWN
 
 
@@ -3984,9 +4011,10 @@ def _switch(stmt: _Node, env: _Env) -> list[_End]:
 def _for_of(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
     """``for (const x of items)``: once per element of a known list; otherwise round after
     round with ``x`` unknown until no new state turns up (the loop may end before any round).
-    Each round has its own ``x`` (``own``: the names the head declares with const/let)."""
+    Each round has its own ``x`` (``own``: the names the head declares with const/let). In a
+    ``for await`` getting the next element of an unknown one may throw."""
     target = stmt.value
-    iterable, body, _ = stmt.children
+    iterable, body, _, awaits = stmt.children
     out, thrown = _eval(iterable, env)
     ends = [_End("throw", e) for e in thrown]
 
@@ -4009,6 +4037,8 @@ def _for_of(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
             ends.append(_End("throw", start))
             continue
         starts = [start]
+        if awaits and isinstance(items, list) and any(isinstance(x, _Promise) for x in items):
+            raise Unsupported("for await over promises")
         if isinstance(items, list):
             # The list (or Map) waits in a cell: once the body changes it, what comes next isn't
             # known.
@@ -4037,13 +4067,15 @@ def _for_of(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
                 )
             if not starts:
                 continue
-        history: dict[str | _Cell, set[str]] = {}
+        history: dict[str | _Cell, set[object]] = {}
         seen: set[object] = set()
         mark = _fresh()
         current = _unseen(_widen(starts, history, mark), seen)
         ends += [_End("normal", e) for e in starts]
         for _ in range(_MAX_ROUNDS):
             fresh: list[_Env] = []
+            if awaits:
+                ends += [_End("throw", e) for e in current]
             for end in each(current, UNKNOWN):
                 if end.kind in ("normal", "continue"):
                     ends.append(_End("normal", end.env))
@@ -4076,7 +4108,7 @@ def _loop(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
                 starts.append(end.env)
             else:
                 ends.append(end)
-    history: dict[str | _Cell, set[str]] = {}
+    history: dict[str | _Cell, set[object]] = {}
     seen: set[object] = set()
     mark = _fresh()
     current = _unseen(_widen(_renew(starts, own), history, mark), seen)
@@ -4153,7 +4185,7 @@ def _held(env: _Env) -> set[_Cell]:
     return held
 
 
-def _widen(envs: list[_Env], history: dict[str | _Cell, set[str]], mark: int) -> list[_Env]:
+def _widen(envs: list[_Env], history: dict[str | _Cell, set[object]], mark: int) -> list[_Env]:
     """The envs a loop's next round starts from, with every name that has taken more than
     ``_WIDEN_AFTER`` values at the start of a round (``history``, kept per loop) made UNKNOWN: a
     counter stops counting, a flag that is only ever true or false stays known. (A loop runs
@@ -4167,7 +4199,7 @@ def _widen(envs: list[_Env], history: dict[str | _Cell, set[str]], mark: int) ->
 
     for e in envs:
         for k, v in e.names.items():
-            history.setdefault(place(e, k), set()).add(repr(v))
+            history.setdefault(place(e, k), set()).add(_content(v))
     widened = []
     for e in envs:
         wide = {
@@ -4339,7 +4371,7 @@ def _require(spec: str, env: _Env) -> tuple[_Env, object] | None:
             return env, env.names[cell]  # loaded before on this path: as it is now
         # The file was run once, on its own. What else it read (a file it requires, a global)
         # must be the same here.
-        if any(c in env.names and repr(env.names[c]) != repr(v) for c, v in names.items()):
+        if any(c in env.names and _content(env.names[c]) != _content(v) for c, v in names.items()):
             raise Unsupported("a required file that sees something changed")
         return replace(env, names={**env.names, **names}), names[cell]
     return None
@@ -4366,16 +4398,18 @@ def _load(path: str, text: str) -> tuple[_Cell, dict[str | _Cell, object]]:
         for end in ends
     ):
         raise Unsupported("a required file that doesn't just load")
-    if len({repr(end.env.names[exported]) for end in ends}) > 1:
+    if len({_content(end.env.names[exported]) for end in ends}) > 1:
         raise Unsupported("a required file that exports different things")
     exports = ends[0].env.names[exported]
     lefts = [_leave(end.env, {_EXPORTED: exported}, mark).names for end in ends]
     names: dict[str | _Cell, object] = {}
     for c in dict.fromkeys(c for left in lefts for c in left):
-        same = len({repr(left.get(c, UNKNOWN)) for left in lefts}) == 1
+        same = len({_content(left.get(c, UNKNOWN)) for left in lefts}) == 1
         names[c] = lefts[0].get(c, UNKNOWN) if same else UNKNOWN  # it depends on the path the file took
     for other in _MODULES.values():
-        if other is not None and any(c in names and repr(names[c]) != repr(v) for c, v in other[1].items()):
+        if other is not None and any(
+            c in names and _content(names[c]) != _content(v) for c, v in other[1].items()
+        ):
             raise Unsupported("a required file that changes another one")
     names[exported] = _LOADED
     cell = _cells({_EXPORTED})[_EXPORTED]

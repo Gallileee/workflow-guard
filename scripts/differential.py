@@ -240,7 +240,9 @@ class Maker:
 
     def function(self, scope: _Scope, depth: int, params: int | None = None) -> str:
         rng = self.rng
-        inner = scope.inner(is_async=rng.random() < 0.4, in_function=True, in_loop=False, in_switch=False, in_block=False)
+        inner = scope.inner(
+            is_async=rng.random() < 0.4, in_function=True, in_loop=False, in_switch=False, in_block=False
+        )
         count = rng.randint(0, 2) if params is None else params
         names = [self.name(inner, rng.choice(["num", "obj", "bool"])) for _ in range(count)]
         head = f"{'async ' if inner.is_async else ''}({', '.join(names)}) => "
@@ -318,7 +320,9 @@ class Maker:
 
     def function_statement(self, scope: _Scope) -> str:
         name = self.name(scope, "fn")
-        inner = scope.inner(is_async=self.rng.random() < 0.4, in_function=True, in_loop=False, in_switch=False, in_block=False)
+        inner = scope.inner(
+            is_async=self.rng.random() < 0.4, in_function=True, in_loop=False, in_switch=False, in_block=False
+        )
         param = self.name(inner, self.rng.choice(["obj", "num"]))
         lines = "; ".join(self.statement(inner, 1) for _ in range(self.rng.randint(1, 2)))
         word = "async function" if inner.is_async else "function"
@@ -415,7 +419,8 @@ class Maker:
             items = rng.choice(
                 [self.pick(scope, "list", "set"), self.pick(scope, "list"), "context.payload.list"]
             )
-            head = f"for ({rng.choice(['const', 'let'])} {self.name(inner, 'obj')} of {items})"
+            word = "for await" if scope.is_async and rng.random() < 0.25 else "for"
+            head = f"{word} ({rng.choice(['const', 'let'])} {self.name(inner, 'obj')} of {items})"
         elif r < 0.85:
             head = f"for (let i = 0; i < {rng.randint(1, 3)}; i++)"
             inner.names["i"] = "num"
