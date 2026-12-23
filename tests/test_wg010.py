@@ -4,6 +4,7 @@ import textwrap
 
 import pytest
 
+from workflow_guard import jscript
 from workflow_guard.model import Severity
 from workflow_guard.rules import check
 from workflow_guard.workflow import Workflow
@@ -1313,6 +1314,46 @@ def test_a_github_script_that_fails_on_a_no_is_a_stop():
         *ASK_JS, "if (!['admin', 'write'].includes(data.permission)) throw new Error('no')"
     )
     assert wg010(on_comment(*script, *CHECKOUT_PR)) == []
+
+
+def test_a_bug_in_the_evaluator_keeps_the_other_findings(monkeypatch):
+    def crash(*args):
+        raise ZeroDivisionError
+
+    monkeypatch.setattr("workflow_guard.rules.jscript.run", crash)
+    # (a script of its own: results are cached)
+    script = github_script(*ASK_JS, "core.info('it crashes on this one')")
+    assert len(wg010(on_comment(*script, *CHECKOUT_PR))) == 1
+
+
+def test_a_script_runs_once_unless_it_looks_at_the_association(monkeypatch):
+    runs = []
+
+    def count(*args):
+        runs.append(args[2])
+        return run(*args)
+
+    run = jscript.run
+    monkeypatch.setattr("workflow_guard.rules.jscript.run", count)
+    script = github_script(*ASK_JS, "if (data.permission !== 'admin') throw 'counted once'")
+    assert wg010(on_comment(*script, *CHECKOUT_PR)) == []
+    assert len(runs) == 1
+    runs.clear()
+    script = github_script("if (context.payload.comment.author_association !== 'OWNER') throw 'each'")
+    assert wg010(on_comment(*script, *CHECKOUT_PR)) == []
+    assert len(runs) > 1
+
+
+@pytest.mark.parametrize(("call", "stops"), [("canWrite()", False), ("(await canWrite())", True)])
+def test_a_check_that_forgets_to_await_its_answer_is_no_stop(call, stops):
+    script = github_script(
+        "const canWrite = async () => {",
+        *(f"  {line}" for line in ASK_JS),
+        "  return data.permission === 'admin'",
+        "}",
+        f"if (!{call}) core.setFailed('no')",  # a promise is always true
+    )
+    assert (wg010(on_comment(*script, *CHECKOUT_PR)) == []) is stops
 
 
 @pytest.mark.parametrize(

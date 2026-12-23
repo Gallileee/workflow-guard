@@ -187,7 +187,7 @@ def _analyse(
         if passed is not None:
             passed += paths
         return not paths and ends == {FAIL}, _API_SEEN.get()
-    except Unsupported:
+    except (Unsupported, RecursionError, OverflowError):
         return None
     finally:
         _API_SEEN.reset(token)
@@ -1137,7 +1137,7 @@ def _captured(name: str, sub_name: str, sub: _Sub, env: Env) -> list[Result] | N
     try:
         text, subs = _prepare(sub.inner, sub_name + "_")
         tree = _Parser(_tokens(text)).program()
-    except Unsupported:
+    except (Unsupported, RecursionError, OverflowError):
         return None
     first = tree[0].first.commands[0] if tree else None
     if isinstance(first, _Redirected):
@@ -1152,7 +1152,7 @@ def _captured(name: str, sub_name: str, sub: _Sub, env: Env) -> list[Result] | N
     inner = {**env, **subs, _STDOUT: "", _SUBSHELL: True, _ERREXIT: False, _TO_OUTPUT: None, _LOOPS: 0}
     try:
         ends, results = _seq_status(tree, inner)
-    except Unsupported:
+    except (Unsupported, RecursionError, OverflowError):
         _API_SEEN.set(seen)
         return None
     if ends:

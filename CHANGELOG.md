@@ -4,7 +4,74 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.46.0 — WG010: functions see the names where they were written in github-script checks
+## v0.47.0 — WG010: a github-script check is no longer taken to stop everyone when it may not
+
+### A check that may let a stranger through is reported
+
+The evaluator of github-script checks could conclude that a step always fails for someone who
+can't write when it doesn't, and then WG010 said nothing about a real hole. Closed:
+
+```js
+let ok = false
+await core.group('check', async () => { ok = true })
+if (!ok) core.setFailed('no')
+```
+
+- A function given to a call that isn't followed (`retry(async () => {...})`,
+  `exec.exec(..., { listeners })`, `list.reduce(...)`) was taken as never called. What it writes
+  is now unknown from there on, and so is an object such a call is given. `core.group` is
+  followed: its function runs.
+- Reading a name nothing declares, also one whose block has ended, may throw (`try { zz }
+  catch { ok = true }`).
+- A `Map` or `Set` changed under another name (`const n = m; n.set(...)`) or in an object.
+- An object read before a later part of the same expression writes it (`[o, (o.x = 1, 2)]`).
+- A callback on an unknown list runs any number of times (before: at most once), and `some`,
+  `every`, `find` and `findIndex` stop at the answer.
+- An object or a function read with an unknown key (`o[key].ok = true`, `handlers[key]()`).
+
+### The evaluator is tested against Node
+
+`scripts/differential.py` makes random scripts, runs them in Node and in the evaluator and shows
+where the evaluator says "fails" and Node passes, or where the outputs differ. A short run is part
+of the tests. What it found, and what reading the code next to it found, is fixed:
+
+- An `async` function called without `await` gives a promise, which is true: a check like
+  `if (!isAllowed(user))` that forgot the `await` never stops anyone, and is reported now. What
+  such a function does after its first `await` happens later.
+- `process.exit(0)` and `process.exitCode = 0` after `core.setFailed` pass the step.
+- Reading a property of something that may be undefined may throw, and so does a method the value
+  doesn't have.
+- Two paths that differ only in which names see the same object were taken as one.
+- `a?.b.c` ends as a whole where `a` is undefined.
+- `core` and its functions under another name (`const { setOutput } = core`).
+- The `result` output is what the script returns, also when the script set `result` itself
+  (github-script writes it last).
+- Of the permission API's answer only the permission is known; any other field (`r.status`,
+  `data.user.type`) read as undefined, so a script that fails without it looked like a check.
+- `process.exitCode = 0` in a callback or an exit handler may pass the step, whatever failed.
+- A promise that may never settle (`new Promise(ok => { if (!allowed) return; ok() })`) may end the
+  script there, and the step passes.
+- `nowhere(x = 1)` and `o.a.b(x = 1)` throw before the arguments run.
+- `'1' == 1`, `'abc'[0]`, `o[1]`, `includes(x, from)`, `JSON.stringify` with more arguments or
+  text that isn't ASCII, and the like.
+
+Also followed now: `||=`, `&&=`, `??=`, `+=`, `-=` and `*=`, `typeof`, `-` and `*`, and spread of a
+known list (`[...list]`, `f(...args)`), `delete`, `clear` and `size` of a Map or Set, `f().x = v`,
+and a `Set` of two people who may be the same one. A script that takes too long to follow is given
+up on.
+
+### One script can't stop the others from being checked
+
+A script nested very deep, or with a number like `0xfff...` too large for a float, ended
+workflow-guard with a traceback and no findings at all. Such a script is given up on now, like one
+that takes too long; a bug in the evaluator costs that step only.
+
+### Regular expressions in callbacks
+
+`lines.filter(l => /^\s*-/.test(l))` was read as a division, and the whole script was given up on.
+A regex after `=>`, a comparison or an operator is read as one now.
+
+## v0.46.0 — WG010: functions see the names where they were written in github-script checks (2026-12-22)
 
 ### A helper is followed wherever it's called from
 

@@ -1,5 +1,44 @@
 # Progress log
 
+## 2026-12-22: quiet holes in jscript, and a test against Node
+
+Why: next steps 1 to 3 of the entry below, and more of the kind: the evaluator said that a step
+always fails for a stranger when it doesn't, which makes WG010 say nothing about a hole.
+
+Acceptance criteria: docs/plans/2026-12-22-quiet-holes.md.
+
+Done:
+- `jscript.py`, code that isn't followed: `_escape` and `_touch` (what it may change is unknown,
+  `_LOOSE` names for good), `_lose` (an unknown value may be an object or function of the script),
+  values that wait in a cell (`_seq`, `for...of`, callbacks, `finally`), `_undeclared`,
+  `_change_call` for arrays, Maps and Sets, `core.group`.
+- `jscript.py`, found with Node: promises are values (`_start`, `_promised`, `_later`), chains with
+  `?.`, `_shape` (states compared with who shares what), `process.exit` codes, properties and
+  operators as JavaScript has them.
+- `scripts/differential.py` and `differential.js`: the random scripts. `tests/test_jscript_node.py`:
+  1,500 of them (seed 1) in the tests, and 60 written by hand.
+- A regex after `=>`, a comparison or an operator (`_regex_may_start`): of what stopped scripts in
+  the corpus, the cheapest to follow (it was in about 40 of the 337 steps given up on then).
+- A budget of 100,000 expressions per script (one in the corpus took 270 s on v0.46.0).
+
+After an independent review (nearly all of it was so on v0.46.0 too): fields of the permission
+answer that aren't modelled are unknown, `process.exitCode` in callbacks (`_RESCUED`), promises
+that never settle (`_surely_settles`, `_stop`), what throws before its arguments run, scripts that
+crash or stall the linter (`_spend`, and `shell.py` too), and one run instead of five for a script
+that doesn't look at the association.
+
+Measured: seed 1, 1,500 scripts: v0.46.0 can compare 24% and had 19 differences; now 95% and none
+(the grammar has grown since). By hand, seeds 101 to 103: 75,000 scripts, 71,062 compared (95%), no
+difference; a few minutes. The grammar has no `switch`, `class`, labels, `do...while` or `require`
+of a repository's file, so it says nothing about those. Findings on the corpus are the same (4602
+lines); the run takes about 7 s of CPU more than on v0.46.0 (27 s and 20 s). Of its 2,028
+github-script steps 322 are given up on (391 before), 7 of them weren't (more paths than 64, or the
+budget). The 48 said to fail are the same.
+
+Next steps:
+1. `switch` (26 of the steps given up on) and "too many paths" (about 200).
+2. A `core` passed to code that isn't followed may set outputs nobody sees.
+
 ## 2026-12-22: lexical scope for functions in jscript
 
 Why: next steps 2 and 3 of the entry below. Functions ran with the caller's names: a check made

@@ -1,5 +1,7 @@
 """jscript.py: does an actions/github-script step fail for a commenter who can't write?"""
 
+import time
+
 import pytest
 
 from workflow_guard.conditions import STRANGER, UNKNOWN, UNTRUSTED_ASSOCIATIONS
@@ -154,7 +156,7 @@ def test_another_users_permission_is_not_followed():
         "switch (context.actor) { default: core.setFailed('x') }",
         "class A {}",
         "function f(a = core.setFailed('x')) {}\nf()",
-        "const { b = github.rest.repos.get() } = {}",
+        "const { b = lookup() } = {}",
         "const { 'a' } = {}",
         "const { ...[a] } = {}",
         "core.setOutput(context.actor, 'x')",
@@ -998,9 +1000,9 @@ def test_assigned_promises(script, fails):
     assert r is not None and r.fails is fails
 
 
-def test_only_a_plain_assignment_keeps_a_promise():
-    # `p ||= <call>` isn't followed (as before): the step is left to the text guess.
-    assert run("let p = null\np ||= Promise.reject(1)\nawait p", {}, "NONE") is None
+def test_a_logical_assignment_keeps_a_promise():
+    r = run("let p = null\np ||= Promise.reject(1)\nawait p", {}, "NONE")
+    assert r is not None and r.fails is True
 
 
 @pytest.mark.parametrize(
@@ -1088,11 +1090,11 @@ def test_object_writes_that_let_a_stranger_through(script):
          "if (!a.ok && b.ok) core.setFailed('x')", True),
         ("function make() { return { ok: false } }\nconst a = make()\nconst b = make()\nb.ok = true\n"
          "if (!a.ok && b.ok) core.setFailed('x')", True),
-        # Compound operators: that property is unknown, the others stay.
+        # Compound operators.
         ("const o = { n: 1, ok: true }\no.n += 1\nif (o.ok) core.setFailed('x')", True),
         ("const o = { n: 1, ok: true }\no.n += 1\nif (o.n === 1) core.setFailed('x')", False),
         ("const o = { s: 'a', ok: true }\no['s'] += 'b'\n"
-         "if (o.ok && o.s !== 'a') core.setFailed('x')", False),
+         "if (o.ok && o.s !== 'a') core.setFailed('x')", True),
         # A property of undefined or null throws; reading the middle one throws before the value.
         ("let o\n" + THREW % "o.x = 1", False),
         ("const o = { a: null }\n" + THREW % "o.a.b = 1", False),
@@ -1151,7 +1153,7 @@ def test_object_writes(script, fails):
         "context.actor = 'octocat'\nif (context.actor === 'octocat') core.setFailed('x')",
         "context.actor = 'octocat'\nif (context.actor !== 'octocat') core.setFailed('x')",
         "const c = context\nc.actor = 'octocat'\nif (c.actor !== 'octocat') core.setFailed('x')",
-        "const req = { ...context.repo, n: 1 }\nreq.n = 2\nif (req.n === 2) core.setFailed('x')",
+        "const req = { ...context.repo, n: 1 }\nreq.n = 2\nif (req.n !== 2 || req.x) core.setFailed('x')",
     ],
 )
 def test_object_writes_not_followed(script):
@@ -1630,3 +1632,155 @@ def test_array_writes_not_followed(script):
 
 def test_delete_of_a_name_is_not_followed():
     assert run("let x = 1\ndelete x\nif (x) core.setFailed('x')", {}, "NONE") is None
+
+
+NO = "if (!ok) core.setFailed('no')"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # A callback given to a call that isn't followed may run.
+        "let ok = false\nawait retry('x', async () => { ok = true })\n" + NO,
+        "let ok = false\nawait core.group('x', async () => { ok = true })\n" + NO,
+        "let ok = false\nnew Runner(() => { ok = true })\n" + NO,
+        "let ok = false\n;[1, 2].reduce((a, b) => { ok = true }, 0)\n" + NO,
+        "let ok = false\nretry({ each: { run: () => { ok = true } } })\n" + NO,
+        # ... through another function, and at any later time.
+        "let ok = false\nconst yes = () => { ok = true }\nretry(() => yes())\n" + NO,
+        "let ok = false\non('x', () => { ok = true })\nok = false\nawait later()\n" + NO,
+        "let yes = () => {}\nlet ok = false\non('x', () => yes())\nyes = () => { ok = true }\n"
+        "await later()\n" + NO,
+        # ... and change an object it sees, also one that's put there later.
+        "const l = []\nretry(() => l.push(1))\nif (l.length === 0) core.setFailed('no')",
+        "let o\non('x', () => { o.ok = true })\no = { ok: false }\nconst p = o\nawait later()\n"
+        "if (!p.ok) core.setFailed('no')",
+        "let out = ''\nawait exec.exec('git', ['log'], { listeners: { stdout: d => { out += d } } })\n"
+        "if (out === '') core.setFailed('no')",
+        "let o\non('x', () => { o.ok = true })\nconst p = { ok: false }\no = p\nawait 0\n"
+        "if (!p.ok) core.setFailed('no')",
+        "const o = { ok: false }\nconst p = o\non('x', () => { o.ok = true })\n"
+        "if (!p.ok) core.setFailed('no')",
+        # A call that isn't followed may change the object it's given.
+        "const o = { ok: false }\nrequire('lodash').merge(o, { ok: true })\nif (!o.ok) core.setFailed('no')",
+        # An unknown list calls the callback any number of times; some/find stop at the answer.
+        "let n = 0\ncontext.payload.l.forEach(() => { n++ })\nif (n < 2) core.setFailed('no')",
+        "let n = 0\n;[1, 2].some(x => { n = x; return true })\nif (n === 2) core.setFailed('no')",
+        "const l = [{ ok: false }]\nconst m = l.map(x => { l[0].ok = true; return x })\n"
+        "if (!m[0].ok) core.setFailed('no')",
+        # A function or an object read with an unknown key.
+        "let ok = false\nconst f = { a: () => { ok = true } }\nf[context.payload.k]()\n" + NO,
+        "const c = { ok: false }\nconst o = { a: c }\no[context.payload.k].ok = true\n"
+        "if (!c.ok) core.setFailed('no')",
+        # A name nothing declares (any more) throws.
+        "let ok = false\ntry { zz } catch (e) { ok = true }\n" + NO,
+        "let ok = false\ntry { if (zz) {} } catch (e) { ok = true }\n" + NO,
+        "let ok = false\ntry { { const q = 1 } q } catch (e) { ok = true }\n" + NO,
+        "let ok = false\ntry { zz.a = 1 } catch (e) { ok = true }\n" + NO,
+        # A Map or a Set under another name.
+        "const m = new Map()\nconst n = m\nn.set('a', 1)\nif (!m.has('a')) core.setFailed('no')",
+        "const m = new Set()\nconst o = { m }\no.m.add('a')\nif (!m.has('a')) core.setFailed('no')",
+        "const m = new Set()\nfunction add(s) { s.add('a') }\nadd(m)\nif (!m.has('a')) core.setFailed('no')",
+        "const m = new Map()\nm.set('a', 1).set('b', 2)\nif (!m.has('b')) core.setFailed('no')",
+        # An object read before a later part of the same expression writes it.
+        "const o = { x: 0 }\nconst l = [o, (o.x = 1, 2)]\nif (l[0].x === 0) core.setFailed('no')",
+        "const o = { x: 0 }\nconst p = { o, y: (o.x = 1) }\nif (p.o.x === 0) core.setFailed('no')",
+        "const o = { x: 0 }\nconst get = (a, b) => a.x\nif (get(o, (o.x = 1)) === 0) core.setFailed('no')",
+    ],
+)
+def test_never_fails_where_node_passes(script):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is False
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # core.group runs its function and awaits it.
+        "await core.group('check', async () => {\n" + API + "  if (data.permission !== 'admin') throw 1\n})",
+        "const ok = await core.group('check', async () => {\n"
+        + API
+        + "  return data.permission === 'admin'\n})\n"
+        + NO,
+        # A callback that changes nothing leaves everything known.
+        "let ok = false\nconst n = [1, 2].reduce((a, b) => a + b, 0)\n" + NO,
+        "let ok = false\nretry('x', () => { const y = 1; return y })\n" + NO,
+        "let n = 0\n;[1, 2].some(x => { n = x; return true })\nif (n === 1) core.setFailed('no')",
+        # ... and one that writes another name leaves this one.
+        "let ok = false\nlet seen\nretry('x', () => { seen = true })\n" + NO,
+        # A Map or a Set nothing else sees; delete, clear and size.
+        "const o = { m: new Map() }\no.m.set('a', 1)\nif (o.m.get('a') === 1) core.setFailed('no')",
+        "const s = new Set(['a', 'a'])\nif (s.size === 1) core.setFailed('no')",
+        "const s = new Set(['a', 'b'])\ns.delete('a')\nif (!s.has('a') && s.has('b')) core.setFailed('no')",
+        "const s = new Set(['a'])\ns.clear()\nif (s.size === 0) core.setFailed('no')",
+        "const l = [...new Set(['a', 'a'])]\nif (l.length === 1) core.setFailed('no')",
+        "const a = [1]\nconst add = (x, y) => x + y\nif (add(...a, 2) === 3) core.setFailed('no')",
+        # Two people who may be the same one: each is asked about.
+        "for (const username of new Set([context.actor, process.env.WHO])) {\n"
+        "  if (!username) throw 1\n"
+        "  const { data } = await github.rest.repos.getCollaboratorPermissionLevel("
+        "{ ...context.repo, username })\n"
+        "  if (data.permission !== 'admin') throw 2\n}",
+    ],
+)  # fmt: skip
+def test_still_followed(script):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is True
+
+
+def test_output_of_a_callback_that_may_run_later():
+    r = run("on('x', () => core.setOutput('a', '2'))\ncore.setOutput('a', '1')", {}, "NONE")
+    assert r is not None and r.outputs == [{"a": UNKNOWN, "result": ""}]
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["on('x', () => process.exit(0))\ncore.setFailed('x')", "on('x', () => core.setOutput(name(), 1))"],
+)
+def test_callback_that_cannot_run_at_an_unknown_time(script):
+    assert run(script, {}, "NONE") is None
+
+
+def test_a_script_that_takes_too_long_is_given_up_on(monkeypatch):
+    script = "for (let i = 0; i < 5; i++) {}"
+    assert run(script, {}, "NONE") is not None
+    monkeypatch.setattr("workflow_guard.jscript._MAX_WORK", 10)
+    assert run(script, {}, "NONE") is None
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # A regex after =>, a comparison or an operator (before, the script was given up on).
+        "const l = ['a'].filter(x => /^\\s*[/]\\\\/i.test(x))\ncore.setFailed('no')",
+        "const same = context.actor === /x/.source\ncore.setFailed('no')",
+        "const s = 'a' + /[\"'`]/g.source\ncore.setFailed('no')",
+        # ... and a / that divides.
+        "let i = 4\nconst o = { in: 6 }\nconst a = i++ / 2, b = o.in / 3, c = (i) / 2\ncore.setFailed('/')",
+        "let a = 4, g = 2\na = a\n/2/g\ncore.setFailed('no')",
+    ],
+)
+def test_regex_or_division(script):
+    r = run(script, {}, "NONE")
+    assert r is not None and r.fails is True
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "let x = []\n" + "x = [x]\n" * 1500 + "return x",
+        "const a = 0x" + "f" * 300,
+        "foo(" + "(1)," * 8000 + "1)",
+        "const a = []\n" + "a.push(1)\n" * 5000,
+        "let x = [1]\n" + "x = [x, x]\n" * 30 + "return x",
+        "let x = [1]\n" + "x = [...x, ...x]\n" * 40,
+        "let s = 'ab'\n" + "s += s\n" * 60 + "return s",
+        "(" * 5000,
+    ],
+    ids=["nested", "hex", "arguments", "push", "shared", "spread", "text", "parentheses"],
+)
+def test_a_script_made_to_stall_or_crash_ends_soon(script):
+    start = time.process_time()
+    r = run(script, {}, "NONE")
+    assert r is None or not r.fails
+    assert time.process_time() - start < 15  # (about 2 s at most here)
