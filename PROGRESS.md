@@ -16,18 +16,24 @@ Done:
   `?.`, `_shape` (states compared with who shares what), `process.exit` codes, properties and
   operators as JavaScript has them.
 - `scripts/differential.py` and `differential.js`: the random scripts. `tests/test_jscript_node.py`:
-  1,500 of them (seed 1) in the tests, and 34 written by hand.
+  1,500 of them (seed 1) in the tests, and 60 written by hand.
 - A regex after `=>`, a comparison or an operator (`_regex_may_start`): of what stopped scripts in
   the corpus, the cheapest to follow (it was in about 40 of the 337 steps given up on then).
 - A budget of 100,000 expressions per script (one in the corpus took 270 s on v0.46.0).
 
-Measured: seed 1, 1,500 scripts: v0.46.0 can compare 24% and has 19 differences; now 95% and none.
-By hand, seeds 71 to 73: 75,000 scripts, 70,999 compared (95%), no difference; a few minutes. The
-grammar has no `switch`, `class`, labels, `do...while` or `require` of a repository's file, so it
-says nothing about those. Findings on the corpus are the same (4602 lines). Of its 2,028
-github-script steps 320 are given up on (391 before): 54 fewer after the first two changes, 17
-more with regexes; 7 are given up on that weren't (more paths than 64, or the budget). The 48
-said to fail are the same.
+After an independent review (nearly all of it was so on v0.46.0 too): fields of the permission
+answer that aren't modelled are unknown, `process.exitCode` in callbacks (`_RESCUED`), promises
+that never settle (`_surely_settles`, `_stop`), what throws before its arguments run, scripts that
+crash or stall the linter (`_spend`, and `shell.py` too), and one run instead of five for a script
+that doesn't look at the association.
+
+Measured: seed 1, 1,500 scripts: v0.46.0 can compare 24% and had 19 differences; now 95% and none
+(the grammar has grown since). By hand, seeds 101 to 103: 75,000 scripts, 71,062 compared (95%), no
+difference; a few minutes. The grammar has no `switch`, `class`, labels, `do...while` or `require`
+of a repository's file, so it says nothing about those. Findings on the corpus are the same (4602
+lines); the run takes about 7 s of CPU more than on v0.46.0 (27 s and 20 s). Of its 2,028
+github-script steps 322 are given up on (391 before), 7 of them weren't (more paths than 64, or the
+budget). The 48 said to fail are the same.
 
 Next steps:
 1. `switch` (26 of the steps given up on) and "too many paths" (about 200).

@@ -80,6 +80,44 @@ SCRIPTS = [
     "let ok = false\ntry { context.payload.obj.a } catch { ok = true }\nif (!ok) core.setFailed('no')",
     "let ok = false\ntry { context.payload.obj['a'] } catch { ok = true }\nif (!ok) core.setFailed('no')",
     "let ok = false\ntry { 'a' in 'b' } catch { ok = true }\nif (!ok) core.setFailed('no')",
+    # A field of an answer or of context that isn't modelled isn't undefined.
+    *(
+        "let r\ntry { r = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, "
+        f"username: context.actor }}) }} catch {{ return }}\nif ({test}) core.setFailed('no')"
+        for test in ("r.status !== 200", "!r.data.user.id", "r.data.user.type !== 'User'", "!r.headers")
+    ),
+    "if (!context.runId || !context.payload.comment.id) core.setFailed('no')",
+    "if (core.ExitCode.Success) core.setFailed('no')",
+    # process.exitCode set where it isn't known when.
+    *(
+        f"core.setFailed('no')\n{call}"
+        for call in (
+            "process.on('exit', () => { process.exitCode = 0 })",
+            ";[1].reduce((a, b) => { process.exitCode = 0 }, 0)",
+            ";[2, 1].sort(() => { process.exitCode = 0; return 0 })",
+            "'abc'.replace(/b/, () => { process.exitCode = 0; return '' })",
+            "await new Promise(ok => { process.exitCode = 0; ok() })",
+            "Object.assign(process, { exitCode: 0 })",
+            "delete process.exitCode",
+        )
+    ),
+    # Naming what's called throws before the arguments run.
+    "let bad = false\ntry { nowhere(bad = true) } catch {}\nif (bad) core.setFailed('no')",
+    "let bad = false\nconst o = {}\ntry { o.a.b(bad = true) } catch {}\nif (bad) core.setFailed('no')",
+    "let bad = false\nconst o = {}\ntry { o.a.push(bad = true) } catch {}\nif (bad) core.setFailed('no')",
+    "let bad = false\ntry { new Nowhere(bad = true) } catch {}\nif (bad) core.setFailed('no')",
+    "let ok = false\nlet u\ntry { u.then(() => 1) } catch { ok = true }\nif (!ok) core.setFailed('no')",
+    # A promise that never settles: Node ends, and the step passes.
+    "await new Promise(() => {})\ncore.setFailed('no')",
+    "await new Promise(ok => { if (context.payload.flag) return; ok() })\ncore.setFailed('no')",
+    "const wait = async () => { await new Promise(() => {}) }\nconst p = wait()\nawait p\n"
+    "core.setFailed('no')",
+    "await core.group('g', async () => { await new Promise(() => {}) })\ncore.setFailed('no')",
+    "let ok = false\nconst o = {}\no.o = o\ntry { JSON.stringify(o) } catch { ok = true }\n"
+    "if (!ok) core.setFailed('no')",
+    "const o = { ok: false }\n;[o].flatMap(x => { x.ok = true })\nif (!o.ok) core.setFailed('no')",
+    "const l = [{ ok: false }]\nl.flatMap(x => { x.ok = true })\nif (!l[0].ok) core.setFailed('no')",
+    "const l = [new Promise(() => {}), 1]\nawait Promise.all(l)\ncore.setFailed('no')",
     # A chain with ?. ends as a whole, its arguments don't run.
     "const a = null\nif (a?.b.c === undefined) core.setOutput('x', '1')",
     "let n = 0\nconst a = null\na?.b(n++)\ncore.setOutput('n', n)",
@@ -153,6 +191,10 @@ def test_given_up_on(script):
         "if (typeof 'a' === 'string') core.setFailed('no')",
         "const make = () => ({ ok: false })\nconst o = make()\no.ok ||= false\n"
         "if (!o.ok) core.setFailed('no')",
+        "const sleep = ms => new Promise(ok => setTimeout(ok, ms))\nawait sleep(5)\ncore.setFailed('no')",
+        "await new Promise((ok, no) => { if (context.payload.flag) ok(); else no(1) })\ncore.setFailed('no')",
+        "await new Promise(ok => setTimeout(() => { core.info('x'); ok() }, 5))\ncore.setFailed('no')",
+        "if (core.ExitCode.Failure) core.setFailed('no')",
         "function f() { return { ok: true } }\nf().ok = false\ncore.setFailed('no')",
     ],
 )

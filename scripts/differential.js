@@ -39,6 +39,7 @@ function world(n, state) {
     if (!state.done) return f(...args);
   };
   const core = {
+    ExitCode: { Success: 0, Failure: 1 },
     setFailed: live(() => { state.fails = true; }),
     setOutput: live((name, value) => { state.outputs[name] = text(value); }),
     info() {},
@@ -47,7 +48,7 @@ function world(n, state) {
   };
   const answer = async (value) => {
     if (n % 3 === 2) throw Object.assign(new Error('Server Error'), { status: 500 });
-    return { data: value };
+    return { status: 200, url: 'https://x', headers: {}, data: value };
   };
   const github = {
     rest: {
@@ -56,9 +57,9 @@ function world(n, state) {
         getCollaboratorPermissionLevel: async () => {
           const permission = pick('none', 'read', null);
           if (permission === null) throw Object.assign(new Error('Not Found'), { status: 404 });
-          return {
-            data: { permission, role_name: permission, user: { login: 'stranger-1', permissions: { admin: false } } },
-          };
+          const permissions = { admin: false, maintain: false, push: false, triage: false, pull: permission === 'read' };
+          const user = { login: 'stranger-1', id: 7, type: 'User', site_admin: false, permissions };
+          return { status: 200, url: 'https://x', headers: {}, data: { permission, role_name: permission, user } };
         },
       },
     },
@@ -66,9 +67,11 @@ function world(n, state) {
   const context = {
     actor: 'stranger-1',
     eventName: 'issue_comment',
+    eventAction: 'created',
+    runId: 12,
     repo: { owner: 'o', repo: 'r' },
     payload: {
-      comment: { user: { login: 'stranger-1' }, author_association: 'NONE', body: pick('/go', 'hello', '') },
+      comment: { id: 5, user: { login: 'stranger-1', id: 7, type: 'User' }, author_association: 'NONE', body: pick('/go', 'hello', '') },
       flag: pick(true, false, undefined),
       n: pick(1, 0, 2),
       obj: pick({ a: 1 }, undefined, { a: false }),
@@ -104,11 +107,12 @@ function world(n, state) {
   };
   const fakeProcess = {
     env: {},
+    on(event, fn) { if (event === 'exit') state.atExit.push(fn); },
     set exitCode(code) { live(() => { state.fails = code !== 0; })(); },
     exit(code) {
       if (!state.done) {
         if (code !== undefined) state.fails = code !== 0;
-        state.exited = state.done = true;
+        state.done = true;
       }
       throw new Stop('exit');
     },
@@ -116,14 +120,17 @@ function world(n, state) {
   return [github, context, core, require, fakeProcess];
 }
 
-// Ends the wait for a script whose promise never settles.
-async function tooLong(state) {
+// Ends the wait for a script that awaits a promise that never settles: Node ends too when nothing
+// else is left to do, with the exit code there is, and the script never returns.
+const STUCK = {};
+async function stuck(state) {
   for (let i = 0; i < 1000 && !state.done; i++) await settle();
-  state.endless ||= !state.done;
+  if (!state.done) await new Promise((resolve) => setTimeout(resolve, 20)); // its own timers
+  return STUCK;
 }
 
 async function run(script, n) {
-  const state = { fails: false, outputs: {}, done: false, exited: false };
+  const state = { fails: false, outputs: {}, done: false, atExit: [] };
   let ticks = 0;
   const tick = () => {
     if (++ticks > MAX_TICKS) {
@@ -135,13 +142,16 @@ async function run(script, n) {
   const fn = new AsyncFunction('github', 'context', 'core', 'require', 'process', '__tick', body);
   current = state;
   try {
-    const result = await Promise.race([fn(...world(n, state), tick), tooLong(state)]);
+    const result = await Promise.race([fn(...world(n, state), tick), stuck(state)]);
     // What github-script does with what the script returns.
-    if (!state.done) state.outputs.result = text(JSON.stringify(result));
+    if (!state.done && result !== STUCK) state.outputs.result = text(JSON.stringify(result));
   } catch {
     if (!state.done) state.fails = true;
   }
   for (let i = 0; i < 6; i++) await settle();
+  for (const fn of state.atExit) {
+    try { fn(); } catch { state.fails = true; }
+  }
   state.done = true;
   forgetGlobals();
   if (state.endless) return { endless: true };

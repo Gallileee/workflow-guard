@@ -46,6 +46,12 @@ of the tests. What it found, and what reading the code next to it found, is fixe
 - `core` and its functions under another name (`const { setOutput } = core`).
 - The `result` output is what the script returns, also when the script set `result` itself
   (github-script writes it last).
+- Of the permission API's answer only the permission is known; any other field (`r.status`,
+  `data.user.type`) read as undefined, so a script that fails without it looked like a check.
+- `process.exitCode = 0` in a callback or an exit handler may pass the step, whatever failed.
+- A promise that may never settle (`new Promise(ok => { if (!allowed) return; ok() })`) may end the
+  script there, and the step passes.
+- `nowhere(x = 1)` and `o.a.b(x = 1)` throw before the arguments run.
 - `'1' == 1`, `'abc'[0]`, `o[1]`, `includes(x, from)`, `JSON.stringify` with more arguments or
   text that isn't ASCII, and the like.
 
@@ -53,6 +59,12 @@ Also followed now: `||=`, `&&=`, `??=`, `+=`, `-=` and `*=`, `typeof`, `-` and `
 known list (`[...list]`, `f(...args)`), `delete`, `clear` and `size` of a Map or Set, `f().x = v`,
 and a `Set` of two people who may be the same one. A script that takes too long to follow is given
 up on.
+
+### One script can't stop the others from being checked
+
+A script nested very deep, or with a number like `0xfff...` too large for a float, ended
+workflow-guard with a traceback and no findings at all. Such a script is given up on now, like one
+that takes too long; a bug in the evaluator costs that step only.
 
 ### Regular expressions in callbacks
 

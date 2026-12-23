@@ -1,5 +1,7 @@
 """jscript.py: does an actions/github-script step fail for a commenter who can't write?"""
 
+import time
+
 import pytest
 
 from workflow_guard.conditions import STRANGER, UNKNOWN, UNTRUSTED_ASSOCIATIONS
@@ -154,7 +156,7 @@ def test_another_users_permission_is_not_followed():
         "switch (context.actor) { default: core.setFailed('x') }",
         "class A {}",
         "function f(a = core.setFailed('x')) {}\nf()",
-        "const { b = github.rest.repos.get() } = {}",
+        "const { b = lookup() } = {}",
         "const { 'a' } = {}",
         "const { ...[a] } = {}",
         "core.setOutput(context.actor, 'x')",
@@ -1151,7 +1153,7 @@ def test_object_writes(script, fails):
         "context.actor = 'octocat'\nif (context.actor === 'octocat') core.setFailed('x')",
         "context.actor = 'octocat'\nif (context.actor !== 'octocat') core.setFailed('x')",
         "const c = context\nc.actor = 'octocat'\nif (c.actor !== 'octocat') core.setFailed('x')",
-        "const req = { ...context.repo, n: 1 }\nreq.n = 2\nif (req.n === 2) core.setFailed('x')",
+        "const req = { ...context.repo, n: 1 }\nreq.n = 2\nif (req.n !== 2 || req.x) core.setFailed('x')",
     ],
 )
 def test_object_writes_not_followed(script):
@@ -1761,3 +1763,24 @@ def test_a_script_that_takes_too_long_is_given_up_on(monkeypatch):
 def test_regex_or_division(script):
     r = run(script, {}, "NONE")
     assert r is not None and r.fails is True
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "let x = []\n" + "x = [x]\n" * 1500 + "return x",
+        "const a = 0x" + "f" * 300,
+        "foo(" + "(1)," * 8000 + "1)",
+        "const a = []\n" + "a.push(1)\n" * 5000,
+        "let x = [1]\n" + "x = [x, x]\n" * 30 + "return x",
+        "let x = [1]\n" + "x = [...x, ...x]\n" * 40,
+        "let s = 'ab'\n" + "s += s\n" * 60 + "return s",
+        "(" * 5000,
+    ],
+    ids=["nested", "hex", "arguments", "push", "shared", "spread", "text", "parentheses"],
+)
+def test_a_script_made_to_stall_or_crash_ends_soon(script):
+    start = time.process_time()
+    r = run(script, {}, "NONE")
+    assert r is None or not r.fails
+    assert time.process_time() - start < 15  # (about 2 s at most here)

@@ -197,6 +197,11 @@ class Maker:
                     "context.payload.obj['a']",
                     "context.payload.list",
                     "context.actor",
+                    rng.choice(["context.runId", "context.payload.comment.id", "core.ExitCode.Success"]),
+                    f"({self.pick(scope, 'obj')}?.status === 200)",
+                    self.pick(scope, "obj") + "?.data?.user?." + rng.choice(["id", "type", "login"]),
+                    f"nowhere({self.write(scope, 0)})",
+                    f"{self.pick(scope, 'obj')}.a.b({self.write(scope, 0)})",
                 ]
             ),
         ]
@@ -269,6 +274,11 @@ class Maker:
             [api, ask, f"Promise.resolve({self.expr(scope, depth)})", f"Promise.reject({self.literal()})"]
         )
         r = rng.random()
+        if r < 0.08 and wait:
+            done = rng.choice(
+                ["ok()", f"if ({self.test(scope, 0)}) ok(1)", f"if ({self.test(scope, 0)}) return; ok()"]
+            )
+            return f"({wait}new Promise((ok) => {{ {done} }}))"
         if r < 0.5:
             step = rng.choice(["then", "catch", "finally"])
             return f"({wait}{start}.{step}({self.function(scope, depth, 0 if step == 'finally' else 1)}))"
@@ -359,8 +369,12 @@ class Maker:
                 ["core.setOutput", "core.setOutput", "core['setOutput']", "((c) => c.setOutput)(core)"]
             )
             return f";{put}('o{rng.randint(0, 2)}', {self.shown(scope)})"
-        if r < 0.985:
+        if r < 0.98:
             return "core.setFailed('no')"
+        if r < 0.983:
+            return f";process.exitCode = {rng.choice(['0', '0', '1'])}"
+        if r < 0.985:
+            return f"process.on('exit', {self.function(scope, 1, 0)})"
         if r < 0.99 and not scope.in_function:
             return f"if ({self.test(scope, 1)}) process.exit({rng.choice(['', '0', '1'])})"
         return f"if ({self.test(scope, 1)}) return {self.expr(scope, 1)}"
