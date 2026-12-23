@@ -4,6 +4,38 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
+## v0.48.0 — WG010: `switch` and `for await` in github-script checks
+
+### Checks written with `switch` are followed
+
+```js
+switch (data.permission) {
+  case 'admin':
+  case 'write':
+    break
+  default:
+    core.setFailed('no')
+}
+```
+
+- Such a check was judged by its text: any `core.setFailed` in it counted as a guard, also when
+  the case for `read` let the commenter through. Now the cases are compared one after the other,
+  fall through until a `break`, and share one scope. A function statement directly in a `case`
+  still makes the script unknown.
+- `for await (const page of github.paginate.iterator(...))` is followed like any loop over an
+  unknown list, and may throw in every round.
+- The random scripts compared with Node have both.
+
+### Fixed
+
+- Octokit calls that give no promise (`github.paginate.iterator(...)`,
+  `github.rest.issues.get.endpoint(...)`, `github.request.defaults(...)`) were taken for one. A
+  script that read a property of the result could be said to always fail, and WG010 then said
+  nothing.
+- A script that copies a list into itself in a loop (`b = [...b, b]`) could fill the memory and
+  stall the linter. Values are now compared without writing them out, and the work budget counts
+  every value looked at.
+
 ## v0.47.0 — WG010: a github-script check is no longer taken to stop everyone when it may not
 
 ### A check that may let a stranger through is reported

@@ -49,7 +49,8 @@ taking new values in a loop (a counter) becomes unknown after 8 (see ``_widen``)
 ``try``/``catch``/``finally``) or a loop's head, and the ``catch`` name, are that block's own
 (see ``_scoped``); ``var`` and function statements are the function's. ``x++``, ``--o.n`` and the
 other forms write the number one up or down; ``<``, ``>``, ``<=`` and ``>=`` compare two numbers
-or two strings. ``switch`` starts at the first case that may be equal (see ``_switch``).
+or two strings. ``switch`` starts at the first case that may be equal (see ``_switch``), and
+``for await`` may throw in any round.
 ``do...while``, ``for...in``, classes, recursion past 8 calls,
 patterns on the left of an assignment and a default that may throw or change something make the
 script unknown.
@@ -1053,9 +1054,9 @@ class _Env:
         )
 
 
-def _shape(value: object, seen: dict[int, int], inside: bool = False) -> object:
+def _shape(value: object, seen: dict[int, int]) -> object:
     """``value`` with each object numbered the first time and only its number after; equal for
-    values the script can't tell apart. ``inside``: also what's in ``context`` or an answer."""
+    values the script can't tell apart."""
     kind = type(value)
     if kind is str:
         return value
@@ -1063,21 +1064,21 @@ def _shape(value: object, seen: dict[int, int], inside: bool = False) -> object:
         return (kind, repr(value) if kind is float else value)
     if (n := seen.get(id(value))) is not None:
         return n
-    if kind is _Context and value and not inside:
+    if kind is _Context and value:
         return kind, id(value)  # never changed, so what's in it needn't be looked at
     n = seen[id(value)] = len(seen)
     _spend(len(_inside(value)) >> 4)
     if isinstance(value, dict):
-        return n, kind, tuple(value), tuple([_shape(v, seen, inside) for v in value.values()])
+        return n, kind, tuple(value), tuple([_shape(v, seen) for v in value.values()])
     more = value.kind if isinstance(value, _Collection) else getattr(value, "ok", None)
     more = (more, getattr(value, "hangs", False))
-    return n, kind, more, tuple([_shape(v, seen, inside) for v in _inside(value)])
+    return n, kind, more, tuple([_shape(v, seen) for v in _inside(value)])
 
 
 def _content(value: object) -> object:
     """Equal for values that look the same. (Not ``repr``: the text of ``x = [x, x]`` doubles
     each time, and a script could fill the memory with it.)"""
-    return _shape(value, {}, True)
+    return _shape(value, {})
 
 
 class _Fn:
@@ -4037,8 +4038,8 @@ def _for_of(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
             ends.append(_End("throw", start))
             continue
         starts = [start]
-        if awaits and isinstance(items, list) and any(isinstance(x, _Promise) for x in items):
-            raise Unsupported("for await over promises")
+        if awaits and isinstance(items, list) and any(isinstance(x, _Promise) or x is UNKNOWN for x in items):
+            raise Unsupported("for await over what may be promises")
         if isinstance(items, list):
             # The list (or Map) waits in a cell: once the body changes it, what comes next isn't
             # known.

@@ -1856,7 +1856,8 @@ ITERATE = "for await (const page of github.paginate.iterator(github.rest.issues.
 
 def test_an_awaited_loop_may_throw_in_any_round():
     r = result(
-        "let ok = false\ntry {\n" + ITERATE + " core.info('x') }\n} catch { ok = true }\n"
+        "const pages = github.paginate.iterator(github.rest.issues.listComments, {})\nlet ok = false\n"
+        "try {\nfor await (const page of pages) core.info('x')\n} catch { ok = true }\n"
         "if (!ok) core.setFailed('no')"
     )
     assert r is not None and r.fails is False
@@ -1879,11 +1880,10 @@ def test_a_required_file_with_a_shared_value_ends_soon():
     assert time.process_time() - start < 15
 
 
-def test_two_equal_answers_are_one_reason():
-    ask = API.replace("const { data } = await ", "").rstrip().rstrip(";")
+def test_two_equal_reasons_are_one():
     r = result(
-        "let no = false\ntry { await Promise.all([" + ask + ", " + ask + "]); no = true }\n"
-        "catch (e) { no = e.status === 404 }\nif (no) core.setFailed('no')"
+        "let no = false\ntry { await Promise.all([Promise.reject({ s: 1 }), Promise.reject({ s: 1 })]) }\n"
+        "catch (e) { no = e.s === 1 }\nif (no) core.setFailed('no')"
     )
     assert r is not None and r.fails
 
@@ -1898,6 +1898,7 @@ def test_two_equal_answers_are_one_reason():
         "if (!pages.next) core.setFailed('no')",
         "const o = github.rest.issues.get.endpoint({})\nif (!o.url) core.setFailed('no')",
         "const o = github.request.endpoint('GET /')\nif (!o.url) core.setFailed('no')",
+        "const o = github.custom({})\nif (!o.url) core.setFailed('no')",
         "const r = github.request.defaults({})\nif (!r.endpoint) core.setFailed('no')",
     ],
 )

@@ -206,6 +206,8 @@ def test_scripts_that_could_come_out_wrong():
         "const c = core\nc.setFailed = () => {}\ncore.setFailed('no')",
         "core.setOutput('a', 010)",
         "for await (const x of [Promise.resolve(1)]) core.setOutput('a', x)",
+        "const lib = require('lib')\nconst p = lib.run()\nlet ok = false\n"
+        "try { for await (const x of [p]) {} } catch { ok = true }\nif (!ok) core.setFailed('no')",
         "'use strict'\nlet ok = false\ntry { zz = 1 } catch { ok = true }\nif (!ok) core.setFailed('no')",
     ],
 )
