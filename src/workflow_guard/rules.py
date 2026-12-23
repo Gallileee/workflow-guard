@@ -895,10 +895,19 @@ def _js_run(script: str, encoding: str, repo: str | None) -> list[jscript.Result
     expressions = list(find_expressions(script))
     pasted = jscript.paste(script, [(e.start, e.end) for e in expressions])
     read = None if repo is None else lambda path: _repo_file(repo, path)
-    results = []
+    # Most scripts don't look at the association: then one run answers for all of them.
+    looks = "association" in script or (repo is not None and "association" in _required_files(script, repo))
+    results: list[jscript.Result] = []
+    before: dict[int, object] | None = None
     for association in UNTRUSTED_ASSOCIATIONS:
         values = {n: stranger_text(script[e.start : e.end], association) for n, e in enumerate(expressions)}
-        result = jscript.run(pasted, values, association, encoding, read)
+        if not looks and values == before:
+            continue
+        before = values
+        try:
+            result = jscript.run(pasted, values, association, encoding, read)
+        except Exception:  # a bug in the evaluator must not cost the findings of every other file
+            return None
         if result is None:
             return None
         results.append(result)

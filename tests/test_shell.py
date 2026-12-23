@@ -724,3 +724,7 @@ def test_api_through_functions(script):
 )
 def test_api_through_functions_details(script, expected):
     assert api(script) is expected
+
+
+def test_a_script_nested_too_deep_is_not_followed():
+    assert always_fails("if true; then\n" * 1500 + "exit 1\n" + "fi\n" * 1500, {}) is False
