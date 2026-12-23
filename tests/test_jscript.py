@@ -153,7 +153,10 @@ def test_another_users_permission_is_not_followed():
         "function f() { process.exit(1) }\nf()",
         "break",
         "outer: for (const x of [1]) { break outer }",
-        "switch (context.actor) { default: core.setFailed('x') }",
+        "switch (context.actor) { case 1: function f() {} }",
+        "switch (1) { default: default: }",
+        "switch (1) { core.info(1) }",
+        "switch (1) { case 1: core.info(1)",
         "class A {}",
         "function f(a = core.setFailed('x')) {}\nf()",
         "const { b = lookup() } = {}",
@@ -1784,3 +1787,43 @@ def test_a_script_made_to_stall_or_crash_ends_soon(script):
     r = run(script, {}, "NONE")
     assert r is None or not r.fails
     assert time.process_time() - start < 15  # (about 2 s at most here)
+
+
+SWITCH = "switch (data.permission) {\n"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        API + SWITCH + "  case 'admin':\n  case 'write':\n    break\n  default:\n    core.setFailed('no')\n}",
+        API + SWITCH + "  default:\n    throw new Error('no')\n  case 'admin':\n  case 'write':\n}",
+        API + SWITCH + "  case 'admin': { return }\n  case 'none':\n  case 'read': core.setFailed('no')\n}",
+        API + "let ok\nswitch (true) {\n  case data.permission === 'admin': ok = true; break\n"
+        "  case ['maintain', 'write'].includes(data.role_name): ok = true; break\n  default: ok = false\n}\n"
+        "if (!ok) core.setFailed('no')",
+        API + "const can = (level) => { switch (level) { case 'admin': return true } return false }\n"
+        "if (!can(data.permission)) core.setFailed('no')",
+    ],
+)
+def test_a_switch_that_stops_a_stranger(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # nothing after the switch acts on the answer
+        API + SWITCH + "  case 'admin': core.info('hi'); break\n}",
+        # 'read' is let through
+        API + SWITCH + "  case 'none': core.setFailed('no'); break\n  case 'read': break\n"
+        "  default: core.setFailed('no')\n}",
+        # a missing break: the no is only for admins and writers
+        API + SWITCH + "  case 'admin': case 'write': core.setFailed('busy'); break\n  default:\n}",
+    ],
+)
+def test_a_switch_that_lets_a_stranger_through(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (False, True)

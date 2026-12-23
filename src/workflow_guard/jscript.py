@@ -49,7 +49,8 @@ taking new values in a loop (a counter) becomes unknown after 8 (see ``_widen``)
 ``try``/``catch``/``finally``) or a loop's head, and the ``catch`` name, are that block's own
 (see ``_scoped``); ``var`` and function statements are the function's. ``x++``, ``--o.n`` and the
 other forms write the number one up or down; ``<``, ``>``, ``<=`` and ``>=`` compare two numbers
-or two strings. ``do...while``, ``for...in``, ``switch``, classes, recursion past 8 calls,
+or two strings. ``switch`` starts at the first case that may be equal (see ``_switch``).
+``do...while``, ``for...in``, classes, recursion past 8 calls,
 patterns on the left of an assignment and a default that may throw or change something make the
 script unknown.
 
@@ -140,7 +141,7 @@ def _follow(
     env = _Env({}, {}, False, False).opened(_cells({"context"}), _context(association))
     ends = _block(program, [_enter(env, {"context"}, program)], last=True)
     if any(end.kind in ("break", "continue") for end in ends):
-        raise Unsupported("break outside a loop")
+        raise Unsupported("break outside a loop or switch")
     awaited: list[_End] = []
     for end in ends:  # github-script awaits what the script returns
         if end.kind == "return" and isinstance(end.value, _Promise):
@@ -224,7 +225,7 @@ _PUNCT = sorted(
 _REGEX_AFTER = {
     "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "&&", "||", "??", "=>", "===", "!==",
     "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "%", "...", "+=", "||=", "&&=", "??=", "return",
-    "typeof", "in", "void", "await", "throw", "else", "delete", "instanceof",
+    "typeof", "in", "void", "case", "await", "throw", "else", "delete", "instanceof",
 }  # fmt: skip
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "b": "\b", "f": "\f", "v": "\v"}
 
@@ -550,11 +551,44 @@ class _Parser:
                     raise Unsupported(f"{word} with a label")
                 self.end()
                 return _Node(word)
-            if word in ("do", "switch", "class", "with", "yield", "import"):
+            if word == "switch":
+                return self.switch()
+            if word in ("do", "class", "with", "yield", "import"):
                 raise Unsupported(word)
         node = self.expression()
         self.end()
         return _Node("expr", node)
+
+    def switch(self) -> _Node:
+        """A ``switch`` node: what's compared, and for each case its (test or None for
+        ``default``, statements)."""
+        self.take("switch")
+        self.take("(")
+        subject = self.expression()
+        self.take(")")
+        self.take("{")
+        cases: list[tuple[_Node | None, list[_Node]]] = []
+        while not self.is_op("}"):
+            test = None
+            if self.is_name("default"):
+                self.i += 1
+                if any(t is None for t, _ in cases):
+                    raise Unsupported("two defaults")
+            else:
+                self.take("case")
+                test = self.expression()
+            self.take(":")
+            body = []
+            while not self.is_op("}") and not self.is_name("case", "default"):
+                if self.peek() is None:
+                    raise Unsupported("unclosed switch")
+                body.append(self.statement())
+            # Whether its name is there after the switch depends on the case that ran.
+            if any(stmt.kind == "fundecl" for stmt in body):
+                raise Unsupported("a function statement in a case")
+            cases.append((test, body))
+        self.take("}")
+        return _Node("switch", subject, tuple(cases))
 
     def for_loop(self) -> _Node:
         """``for (const x of items)`` (a ``forof`` node) or ``for (init; test; update)`` (a
@@ -3816,6 +3850,8 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
         init = stmt.children[0]
         own = _declared([init]) if init is not None and init.kind == "block" else {}
         return _scoped(own, [env], lambda envs: _loop(stmt, envs[0], own))
+    if kind == "switch":
+        return _switch(stmt, env)
     if kind == "expr":
         run_it = _eval_now if stmt is _FINAL[0] else _eval
         out, thrown = run_it(stmt.value, env)  # type: ignore[arg-type]
@@ -3900,6 +3936,49 @@ def _statement_inner(stmt: _Node, env: _Env) -> list[_End]:
             ends = finished
         return _dedupe(ends)
     raise Unsupported(kind)
+
+
+_SUBJECT = "(switch)"  # the name a switch keeps what it compares under (no script can spell it)
+
+
+def _switch(stmt: _Node, env: _Env) -> list[_End]:
+    """``switch (x) { case a: ... default: ... }``: ``x === a`` for one case after the other
+    (each may go both ways), ``default`` when none is equal, wherever it stands. From the case
+    it starts at, the statements of all later ones run too, until a ``break``. The cases are one
+    block: a ``const``/``let`` in one of them is in sight in all."""
+    cases = stmt.children
+    subject = _Node("name", _SUBJECT)
+    default = next((n for n, (test, _) in enumerate(cases) if test is None), len(cases))
+    own = _declared([s for _, body in cases for s in body]) | {_SUBJECT: "const"}
+
+    def enter(value: object, envs: list[_Env]) -> list[_End]:
+        ends: list[_End] = []
+        starts: dict[int, list[_Env]] = {}  # by the case they start at
+        current = [e.with_name(_SUBJECT, value) for e in envs]
+        for n, (test, _) in enumerate(cases):
+            if test is None:
+                continue
+            unequal = []
+            for e in current:
+                out, thrown = _eval(_Node("binary", "===", (subject, test)), e)
+                ends += [_End("throw", t) for t in thrown]
+                for e2, equal in out:
+                    if equal is not False:
+                        starts.setdefault(n, []).append(e2)
+                    if equal is not True:
+                        unequal.append(e2)
+            current = unequal
+        starts.setdefault(default, []).extend(current)
+        for n, begun in starts.items():
+            for end in _block([s for _, body in cases[n:] for s in body], begun):
+                ends.append(_End("normal", end.env) if end.kind == "break" else end)
+        return ends
+
+    out, thrown = _eval(stmt.value, env)  # type: ignore[arg-type]
+    ends = [_End("throw", e) for e in thrown]
+    for e, value in out:
+        ends += _scoped(own, [e], lambda envs, v=value: enter(v, envs))
+    return _dedupe(ends)
 
 
 def _for_of(stmt: _Node, env: _Env, own: dict[str, str]) -> list[_End]:
