@@ -1,5 +1,35 @@
 # Progress log
 
+## 2026-12-23 (scheduled run): `switch` and `for await` in jscript
+
+Why: next step 1 of the entry below. `switch` was the construct most steps were given up on for
+after "too many paths".
+
+Acceptance criteria: docs/plans/2026-12-23-switch.md. (`for await` was added on the way: it was
+behind nearly all of the 20 steps that stopped at `expected '('`.)
+
+Done:
+- `jscript.py`: `_Parser.switch` and `_switch` (what's compared waits under a hidden `const` of
+  the block); `for await` in `for_loop`, `_for_of` and `_waits`.
+- `_kept`: which Octokit calls give a promise. The corpus showed it: with `for await` followed, a
+  step that collects labels from `github.paginate.iterator(...)` was said to always fail.
+- `_content` instead of `repr` where values are compared, and `_spend` counts every value looked
+  at. A random script (seed 203, number 2667) took over 80 s and 9 GB; v0.47.0 has it too.
+- `scripts/differential.py`: `switch` and `for await` in the grammar.
+
+Measured: seeds 501 to 503 on the final code, 4,000 random scripts each: no difference from Node,
+about 95% compared (a dozen such runs on earlier versions of the branch neither). Corpus: findings the same (4602 lines). Of its 2,028 github-script steps
+299 are given up on (322 before); no step that was followed changed. Of the 26 `switch` steps only
+9 are followed to the end: the others now stop at "too many paths" or the budget. One more step
+is said to always fail, and it does: it calls `core.setFailed` for any event it doesn't know.
+
+Mutation checks: 23 mutants. Left alive: one that only makes a stalling script slower.
+
+Next steps:
+1. "Too many paths" (207 steps) is what's left: more paths than 64, mostly from calls that may
+   each throw. Merge paths that differ only in names nothing reads any more.
+2. A `core` passed to code that isn't followed may set outputs nobody sees.
+
 ## 2026-12-22: quiet holes in jscript, and a test against Node
 
 Why: next steps 1 to 3 of the entry below, and more of the kind: the evaluator said that a step

@@ -47,6 +47,7 @@ class _Scope:
     is_async: bool = True
     in_function: bool = False
     in_loop: bool = False
+    in_switch: bool = False
     in_block: bool = False
     own: set[str] = field(default_factory=set)  # declared right here: they can't be again
 
@@ -239,7 +240,9 @@ class Maker:
 
     def function(self, scope: _Scope, depth: int, params: int | None = None) -> str:
         rng = self.rng
-        inner = scope.inner(is_async=rng.random() < 0.4, in_function=True, in_loop=False, in_block=False)
+        inner = scope.inner(
+            is_async=rng.random() < 0.4, in_function=True, in_loop=False, in_switch=False, in_block=False
+        )
         count = rng.randint(0, 2) if params is None else params
         names = [self.name(inner, rng.choice(["num", "obj", "bool"])) for _ in range(count)]
         head = f"{'async ' if inner.is_async else ''}({', '.join(names)}) => "
@@ -317,7 +320,9 @@ class Maker:
 
     def function_statement(self, scope: _Scope) -> str:
         name = self.name(scope, "fn")
-        inner = scope.inner(is_async=self.rng.random() < 0.4, in_function=True, in_loop=False, in_block=False)
+        inner = scope.inner(
+            is_async=self.rng.random() < 0.4, in_function=True, in_loop=False, in_switch=False, in_block=False
+        )
         param = self.name(inner, self.rng.choice(["obj", "num"]))
         lines = "; ".join(self.statement(inner, 1) for _ in range(self.rng.randint(1, 2)))
         word = "async function" if inner.is_async else "function"
@@ -358,10 +363,13 @@ class Maker:
             if len(parts) == 1 or rng.random() < 0.25:
                 parts.append(f"finally {self.block(scope, depth)}")
             return " ".join(parts)
-        if r < 0.92:
+        if r < 0.88:
             return self.loop(scope, depth)
-        if r < 0.94 and scope.in_loop:
-            return f"if ({self.test(scope, 1)}) {rng.choice(['break', 'continue'])}"
+        if r < 0.92:
+            return self.switch(scope, depth)
+        if r < 0.94 and (scope.in_loop or scope.in_switch):
+            word = rng.choice(["break", "continue"]) if scope.in_loop else "break"
+            return f"if ({self.test(scope, 1)}) {word}"
         if r < 0.96:
             return f"if ({self.test(scope, 1)}) throw {self.expr(scope, 1)}"
         if r < 0.975:
@@ -379,6 +387,30 @@ class Maker:
             return f"if ({self.test(scope, 1)}) process.exit({rng.choice(['', '0', '1'])})"
         return f"if ({self.test(scope, 1)}) return {self.expr(scope, 1)}"
 
+    def switch(self, scope: _Scope, depth: int) -> str:
+        """The cases see each other's names, also ones whose declaration was jumped over."""
+        rng = self.rng
+        subject = rng.choice(
+            [self.pick(scope, "num", "bool", "str"), "context.payload.key", "true", self.expr(scope, 1)]
+        )
+        inner = scope.inner(in_switch=True)
+        tests = [
+            self.test(inner, 1) if subject == "true" else rng.choice([self.literal(), self.expr(inner, 1)])
+            for _ in range(rng.randint(1, 3))
+        ]
+        heads = [f"case {test}:" for test in tests]
+        if rng.random() < 0.7:
+            heads.insert(rng.randint(0, len(heads)), "default:")
+        parts = []
+        for head in heads:
+            lines = [self.statement(inner, depth - 1) for _ in range(rng.choice([0, 1, 1, 2]))]
+            # not right in a case: the evaluator gives up on those
+            lines = [f"{{ {x} }}" if x.startswith(("function ", "async function ")) else x for x in lines]
+            if rng.random() < 0.6:
+                lines.append("break")
+            parts.append(f"{head} {'; '.join(lines)}")
+        return f"switch ({subject}) {{ {'; '.join(parts)} }}"
+
     def loop(self, scope: _Scope, depth: int) -> str:
         rng = self.rng
         inner = scope.inner(in_loop=True)
@@ -387,7 +419,8 @@ class Maker:
             items = rng.choice(
                 [self.pick(scope, "list", "set"), self.pick(scope, "list"), "context.payload.list"]
             )
-            head = f"for ({rng.choice(['const', 'let'])} {self.name(inner, 'obj')} of {items})"
+            word = "for await" if scope.is_async and rng.random() < 0.25 else "for"
+            head = f"{word} ({rng.choice(['const', 'let'])} {self.name(inner, 'obj')} of {items})"
         elif r < 0.85:
             head = f"for (let i = 0; i < {rng.randint(1, 3)}; i++)"
             inner.names["i"] = "num"

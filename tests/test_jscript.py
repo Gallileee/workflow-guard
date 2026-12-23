@@ -145,6 +145,7 @@ def test_another_users_permission_is_not_followed():
     "script",
     [
         "for (const k in {a: 1}) {}",
+        "for await (let i = 0; i < 1; i++) {}",
         "do { core.info(1) } while (false)",
         "o[f()]++",
         "[a, b] = [1, 2]",
@@ -153,7 +154,10 @@ def test_another_users_permission_is_not_followed():
         "function f() { process.exit(1) }\nf()",
         "break",
         "outer: for (const x of [1]) { break outer }",
-        "switch (context.actor) { default: core.setFailed('x') }",
+        "switch (context.actor) { case 1: function f() {} }",
+        "switch (1) { default: default: }",
+        "switch (1) { core.info(1) }",
+        "switch (1) { case 1: core.info(1)",
         "class A {}",
         "function f(a = core.setFailed('x')) {}\nf()",
         "const { b = lookup() } = {}",
@@ -1741,6 +1745,9 @@ def test_callback_that_cannot_run_at_an_unknown_time(script):
     assert run(script, {}, "NONE") is None
 
 
+DOUBLED = "let x = [1]\n" + "x = [x, x]\n" * 30
+
+
 def test_a_script_that_takes_too_long_is_given_up_on(monkeypatch):
     script = "for (let i = 0; i < 5; i++) {}"
     assert run(script, {}, "NONE") is not None
@@ -1774,13 +1781,142 @@ def test_regex_or_division(script):
         "const a = []\n" + "a.push(1)\n" * 5000,
         "let x = [1]\n" + "x = [x, x]\n" * 30 + "return x",
         "let x = [1]\n" + "x = [...x, ...x]\n" * 40,
+        DOUBLED + "while (context.payload.flag) x = [x, x]",
+        DOUBLED + "await Promise.all([Promise.reject(x), Promise.reject([x, x])]).catch(() => 1)",
+        DOUBLED + "context.payload.list.map(() => { x = [...x, x, x] })",
+        "let g\nlet b = [1, 2]\ncontext.payload.list.map(() => { g = b.forEach(() => {\n"
+        "b = [...b, (g ||= b, b)]; return [1, b] }) })",
         "let s = 'ab'\n" + "s += s\n" * 60 + "return s",
         "(" * 5000,
     ],
-    ids=["nested", "hex", "arguments", "push", "shared", "spread", "text", "parentheses"],
+    ids=[
+        "nested",
+        "hex",
+        "arguments",
+        "push",
+        "shared",
+        "spread",
+        "loop",
+        "reasons",
+        "callback",
+        "nested callbacks",
+        "text",
+        "parentheses",
+    ],
 )
 def test_a_script_made_to_stall_or_crash_ends_soon(script):
     start = time.process_time()
     r = run(script, {}, "NONE")
     assert r is None or not r.fails
     assert time.process_time() - start < 15  # (about 2 s at most here)
+
+
+SWITCH = "switch (data.permission) {\n"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        API + SWITCH + "  case 'admin':\n  case 'write':\n    break\n  default:\n    core.setFailed('no')\n}",
+        API + SWITCH + "  default:\n    throw new Error('no')\n  case 'admin':\n  case 'write':\n}",
+        API + SWITCH + "  case 'admin': { return }\n  case 'none':\n  case 'read': core.setFailed('no')\n}",
+        API + "let ok\nswitch (true) {\n  case data.permission === 'admin': ok = true; break\n"
+        "  case ['maintain', 'write'].includes(data.role_name): ok = true; break\n  default: ok = false\n}\n"
+        "if (!ok) core.setFailed('no')",
+        API + "const can = (level) => { switch (level) { case 'admin': return true } return false }\n"
+        "if (!can(data.permission)) core.setFailed('no')",
+    ],
+)
+def test_a_switch_that_stops_a_stranger(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # nothing after the switch acts on the answer
+        API + SWITCH + "  case 'admin': core.info('hi'); break\n}",
+        # 'read' is let through
+        API + SWITCH + "  case 'none': core.setFailed('no'); break\n  case 'read': break\n"
+        "  default: core.setFailed('no')\n}",
+        # a missing break: the no is only for admins and writers
+        API + SWITCH + "  case 'admin': case 'write': core.setFailed('busy'); break\n  default:\n}",
+    ],
+)
+def test_a_switch_that_lets_a_stranger_through(script):
+    r = result(script)
+    assert r is not None
+    assert (r.fails, r.asked) == (False, True)
+
+
+ITERATE = "for await (const page of github.paginate.iterator(github.rest.issues.listComments, {})) {"
+
+
+def test_an_awaited_loop_may_throw_in_any_round():
+    r = result(
+        "const pages = github.paginate.iterator(github.rest.issues.listComments, {})\nlet ok = false\n"
+        "try {\nfor await (const page of pages) core.info('x')\n} catch { ok = true }\n"
+        "if (!ok) core.setFailed('no')"
+    )
+    assert r is not None and r.fails is False
+
+
+def test_a_check_after_an_awaited_loop_still_stops_a_stranger():
+    r = result(
+        API + "let seen = 0\n" + ITERATE + " seen += page.data.length }\n"
+        "if (data.permission !== 'admin') core.setFailed('no')"
+    )
+    assert r is not None
+    assert (r.fails, r.asked) == (True, True)
+
+
+def test_a_required_file_with_a_shared_value_ends_soon():
+    files = {"a.js": DOUBLED + "exports.f = () => 1\nexports.x = x"}
+    start = time.process_time()
+    r = run("const m = require('./a.js')\nm.f()\ncore.setFailed('no')", {}, "NONE", read=files.get)
+    assert r is not None and r.fails
+    assert time.process_time() - start < 15
+
+
+def test_two_equal_reasons_are_one():
+    r = result(
+        "let no = false\ntry { await Promise.all([Promise.reject({ s: 1 }), Promise.reject({ s: 1 })]) }\n"
+        "catch (e) { no = e.s === 1 }\nif (no) core.setFailed('no')"
+    )
+    assert r is not None and r.fails
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # what Octokit gives without a promise
+        "const labels = []\n" + ITERATE + " labels.push(...page.data) }\n"
+        "if (labels.length === 0) core.setFailed('no labels')",
+        "const pages = github.paginate.iterator(github.rest.issues.listComments, {})\n"
+        "if (!pages.next) core.setFailed('no')",
+        "const o = github.rest.issues.get.endpoint({})\nif (!o.url) core.setFailed('no')",
+        "const o = github.request.endpoint('GET /')\nif (!o.url) core.setFailed('no')",
+        "const o = github.custom({})\nif (!o.url) core.setFailed('no')",
+        "const r = github.request.defaults({})\nif (!r.endpoint) core.setFailed('no')",
+    ],
+)
+def test_an_octokit_call_that_gives_no_promise(script):
+    r = result(script)
+    assert r is not None and r.fails is False
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "github.rest.issues.get({})",
+        "github.issues.listComments({})",
+        "github.request('GET /')",
+        "github.graphql('query')",
+        "github.paginate(github.rest.issues.listComments, {})",
+    ],
+)
+def test_an_octokit_call_that_gives_a_promise(call):
+    r = result(f"const answer = {call}\nif (!answer.data) core.setFailed('no await')")
+    assert r is not None and r.fails is True
