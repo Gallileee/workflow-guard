@@ -81,13 +81,17 @@ def link_local_calls(workflows: Sequence[Workflow]) -> None:
             return  # no caller among the checked files: input_taints stays None
         linking.add(key)
         passed: dict[str, list[Taint]] = {}
-        for call in calls[key]:
-            link(file_key(call.caller.path))
-            tracker = Tracker(call.caller)
-            scope = _scope_of(tracker, call.step)
-            for name, taint in tracker.with_taints(call.with_node, scope, call.where).items():
-                passed.setdefault(name, []).append(taint)
-        project.files[key].input_taints = {name: merge_callers(found) for name, found in passed.items()}
+        try:
+            for call in calls[key]:
+                link(file_key(call.caller.path))
+                tracker = Tracker(call.caller)
+                scope = _scope_of(tracker, call.step)
+                for name, taint in tracker.with_taints(call.with_node, scope, call.where).items():
+                    passed.setdefault(name, []).append(taint)
+        except Exception:  # a caller that can't be followed may pass anything: input_taints stays None
+            pass
+        else:
+            project.files[key].input_taints = {name: merge_callers(found) for name, found in passed.items()}
         linking.discard(key)
         done.add(key)
 

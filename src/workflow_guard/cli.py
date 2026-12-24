@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TextIO
 
@@ -19,9 +20,11 @@ from .annotations import to_annotations
 from .baseline import Baseline, BaselineError, Scope
 from .calls import link_local_calls
 from .config import Config, ConfigError, find_config, load_config
+from .console import Console, clean, one_line
+from .explain import explain, rule_id, rule_list
 from .fix import GitHubResolver, Resolver, fallback_gap, pin_actions
 from .model import Finding, Severity
-from .rules import RULE_IDS, RULES, check
+from .rules import RULE_IDS, check
 from .sarif import to_sarif
 from .scripts import merge_script_inputs, parse_script_input
 from .workflow import ACTION_FILES, Workflow, WorkflowError
@@ -59,6 +62,13 @@ def _parse_ids(text: str) -> frozenset[str]:
     if unknown:
         raise argparse.ArgumentTypeError(f"unknown rule(s): {', '.join(sorted(unknown))}")
     return ids
+
+
+def _rule_id(text: str) -> str:
+    try:
+        return rule_id(text) if text else ""
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def _severity(text: str) -> Severity:
@@ -175,6 +185,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-config", action="store_true", help="don't read a settings file")
     parser.add_argument("--list-rules", action="store_true", help="print the rules and exit")
+    parser.add_argument(
+        "--explain",
+        nargs="?",
+        const="",
+        type=_rule_id,
+        metavar="ID",
+        help="print what a rule finds, an example with its fix and how to accept a finding, and "
+        "exit; without an id, list the rules",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -196,9 +215,19 @@ def _load(path: Path, fix: Resolver | None, err: TextIO, gap: str | None = None)
     for line, uses, reason in result.failed:
         print(f"{display}:{line}: could not pin {uses}: {reason}", file=err)
     if result.text != text:
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(result.text)
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(result.text)
+        except OSError as e:
+            raise WorkflowError(f"cannot write: {e}") from e
     return Workflow.parse(result.text, display)
+
+
+def _crash(e: Exception) -> str:
+    """What to say when checking a file failed in a way nobody expected."""
+    if isinstance(e, RecursionError):
+        return "nested too deeply to check"
+    return f"could not be checked, a bug in workflow-guard: {type(e).__name__}: {e}"
 
 
 def _token() -> str | None:
@@ -231,9 +260,15 @@ def run(
     resolver: Resolver | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
+    out, err = Console(out), Console(err)
     if args.list_rules:
-        for rule in RULES:
-            print(f"{rule.id}  {rule.name:<22} {rule.summary}", file=out)
+        print(rule_list(), file=out)
+        return 0
+    if args.explain == "":
+        print(f"{rule_list()}\n\nMore on one of them: workflow-guard --explain WG001", file=out)
+        return 0
+    if args.explain is not None:
+        print(explain(args.explain), file=out)
         return 0
 
     try:
@@ -275,12 +310,20 @@ def run(
     gap = " " * args.comment_spaces if args.comment_spaces else None
     errors: list[tuple[str, str]] = []
     loaded: list[Workflow] = []
+
+    def failed(path: str, why: str) -> None:
+        print(f"{path}: error: {why}", file=err)
+        errors.append((path, why))
+
+    # Whatever is wrong with one file (it may come from a stranger's pull request), the others
+    # are still checked, and the exit code says that not all were.
     for f in files:
         try:
             loaded.append(_load(f, fixer, err, gap))
         except WorkflowError as e:
-            print(f"{f.as_posix()}: error: {e}", file=err)
-            errors.append((f.as_posix(), str(e)))
+            failed(f.as_posix(), str(e))
+        except Exception as e:
+            failed(f.as_posix(), _crash(e))
     script_inputs = merge_script_inputs(args.script_input)
     for wf in loaded:
         wf.script_inputs = script_inputs
@@ -288,7 +331,10 @@ def run(
     link_local_calls(loaded)
     findings: list[Finding] = []
     for wf in loaded:
-        findings += [x for x in check(wf, args.ignore) if x.severity >= args.min_severity]
+        try:
+            findings += [x for x in check(wf, args.ignore) if x.severity >= args.min_severity]
+        except Exception as e:
+            failed(wf.path, _crash(e))
 
     scope = Scope(files, args.ignore, args.min_severity)
     if args.write_baseline:
@@ -338,6 +384,8 @@ def _report(
     accepted: int | None = None,
 ) -> None:
     """``accepted``: how many findings the baseline hides, None without one."""
+    findings = [replace(x, message=clean(x.message)) for x in findings]
+    errors = [(path, clean(why)) for path, why in errors]
     if args.format == "json":
         data: dict[str, object] = {"files": file_count, "findings": [x.to_dict() for x in findings]}
         if accepted is not None:
@@ -349,12 +397,13 @@ def _report(
         report = to_annotations(findings, errors)
     else:
         report = "\n".join(
-            f"{x.path}:{x.line}:{x.column}: {x.rule_id} [{x.severity}] {x.message}" for x in findings
+            one_line(f"{x.path}:{x.line}:{x.column}: {x.rule_id} [{x.severity}] {x.message}")
+            for x in findings
         )
     if args.output is not None:
         # Written here rather than through shell redirection: PowerShell's ">" writes UTF-16,
         # which code scanning can't read.
-        args.output.write_text(report + "\n", encoding="utf-8")
+        args.output.write_text(clean(report) + "\n", encoding="utf-8")
     elif report:
         out.write(report + "\n")
     if args.format in ("text", "github") or args.output is not None:

@@ -1,5 +1,26 @@
 # Progress log
 
+## 2026-12-24: one bad file, and --explain
+
+Acceptance criteria: docs/plans/2026-12-24-one-bad-file-and-explain.md.
+
+Done:
+- `console.py` (escapes for every stream), an error per file instead of a traceback in `cli.py`, checks
+  for cyclic and doubling aliases in `workflow.py`.
+- `explain.py`: an example per rule, `--explain`, and the README's table from `RULES`.
+
+Found by running about 28 hostile files next to a normal one.
+The slowest inputs: 14 jobs in layers of `needs:` took 7.6 s in WG010 and grew exponentially (each
+question about a job is now answered once, 100 jobs take 1.2 s); 400 steps took 3.4 s, now 0.4 s.
+
+Measured on the corpus (654 files, 589 repositories): the output is byte for byte v0.49.0's.
+Mutation checks: 18 mutants; 7 survived the first tests, 2 still do on Windows: the guard for file names
+only Linux refuses, and clearing the answers before a second check of the same object.
+
+Rejected: a time limit per file. It needs a process per file. Time still grows with the square of the
+number of steps in a job, so a file of several thousand steps is slow (3,000 checkouts in one `issue_comment` job: over 25 s).
+
+
 ## 2026-12-24: a baseline, and WG011 cache poisoning
 
 Why: the last weeks went into WG010's script evaluator. These two are for people who run the

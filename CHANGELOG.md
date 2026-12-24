@@ -4,7 +4,34 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.49.0 — A baseline for older repositories, and WG011: releases built from a cache
+## v0.50.0 — One bad file no longer stops the check, and `--explain`
+
+### One bad file no longer stops the check
+
+These ended the run with a traceback, so one workflow in a pull request could keep the others from
+being checked. The run did fail, but without a finding:
+
+- Half a character in a value (`"\ud800"`) in the text, `sarif` and `github` formats, and any character
+  the console's encoding doesn't have (cp1250, cp1252). It is now printed as an escape.
+- An alias inside its own anchor, `"\UFFFFFFFF"`, a huge `%YAML` version, and very deep nesting of
+  lists or of an `if:`. Aliases that double on each line kept the run busy without end.
+- Jobs that need each other in layers (`issue_comment` workflows): 14 of them took 8 seconds and each
+  further one about twice as long. 100 now take a second.
+- With `--fix`, a file that can't be written.
+
+Such a file is now reported as an error, the others are checked, and the exit code is 2. A bug in a
+rule costs one file too, not the whole run.
+
+Line breaks and other control characters in a value are escaped in the text format, so a value can't
+fake a finding or start a workflow command in the log.
+
+### `--explain`
+
+- `workflow-guard --explain WG004` prints what the rule finds, a workflow it reports, the same one
+  fixed, and how to accept a finding. The rule's name works too; without an id it lists the rules.
+- The README's rule table is now one line per rule, from the same source, with the details below it.
+
+## v0.49.0 — A baseline for older repositories, and WG011: releases built from a cache (2026-12-24)
 
 ### Baseline: report only what's new
 

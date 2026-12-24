@@ -77,6 +77,47 @@ def repo_root(path: Path) -> Path | None:
     return None
 
 
+_MAX_ALIASED = 100_000
+
+
+def _check_aliases(root: Node | None) -> None:
+    """Refuse aliases no rule could follow to the end: one inside its own anchor, and a few lines
+    that stand for millions of nodes (``x2: [*x1, *x1]``, ``x3: [*x2, *x2]``, ...)."""
+    sizes: dict[int, int | None] = {}  # None while the node is being counted
+
+    def size(node: Node) -> int:
+        if isinstance(node, ScalarNode):
+            return 1
+        if id(node) in sizes:
+            if (known := sizes[id(node)]) is None:
+                raise WorkflowError("an alias refers to the value it is in")
+            return known
+        sizes[id(node)] = None
+        total = 1
+        for item in node.value:
+            total += size(item[0]) + size(item[1]) if isinstance(node, MappingNode) else size(item)
+        sizes[id(node)] = total
+        return total
+
+    if root is not None and size(root) > _MAX_ALIASED and _has_alias(root):
+        raise WorkflowError(f"too large with its aliases written out (over {_MAX_ALIASED} values)")
+
+
+def _has_alias(root: Node) -> bool:
+    seen: set[int] = set()
+    todo = [root]
+    while todo:
+        node = todo.pop()
+        if id(node) in seen:
+            return True
+        seen.add(id(node))
+        if isinstance(node, MappingNode):
+            todo += [part for pair in node.value for part in pair]
+        elif isinstance(node, SequenceNode):
+            todo += node.value
+    return False
+
+
 @dataclass(frozen=True)
 class Step:
     job_id: str
@@ -111,6 +152,9 @@ class Workflow:
     """The user's own actions that run an input as a script (``--script-input``): action in
     lower case -> input names in lower case. Added to ``scripts.SCRIPT_INPUTS``."""
 
+    answers: dict[tuple[object, ...], object] = field(default_factory=dict, repr=False)
+    """What ``rules.check`` has worked out about the jobs so far (see ``rules._per_job``)."""
+
     @classmethod
     def load(cls, path: Path, display_path: str | None = None) -> Workflow:
         try:
@@ -123,8 +167,13 @@ class Workflow:
     def parse(cls, text: str, path: str = "<string>") -> Workflow:
         try:
             root = yaml.compose(text, Loader=yaml.SafeLoader)
+            _check_aliases(root)
         except yaml.YAMLError as e:
             raise WorkflowError(f"not valid YAML: {e}") from e
+        except RecursionError:
+            raise WorkflowError("nested too deeply") from None
+        except (ValueError, OverflowError) as e:  # "\\UFFFFFFFF", which PyYAML hands to chr()
+            raise WorkflowError(f"not valid YAML: {e}") from None
         if not isinstance(root, MappingNode):
             raise WorkflowError("not a workflow or action (the top level must be a mapping)")
         if get(root, "jobs") is not None:
