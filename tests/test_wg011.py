@@ -1,0 +1,307 @@
+"""WG011: releases built from a cache, and outsiders' runs that may write one."""
+
+import textwrap
+
+import pytest
+
+from workflow_guard.calls import link_local_calls
+from workflow_guard.model import Severity
+from workflow_guard.rules import check
+from workflow_guard.workflow import Workflow
+
+SHA = "a" * 40
+CACHE = f"- uses: actions/cache@{SHA}"
+PUBLISH = "- run: npm publish"
+
+
+def wg011(text: str):
+    found = check(Workflow.parse(textwrap.dedent(text), "wf.yml"))
+    return [(f.line, f.severity, f.message) for f in found if f.rule_id == "WG011"]
+
+
+def job(*steps: str, on: str = "push", extra: str = "", top: str = "") -> str:
+    body = "\n".join(f"      {line}" for step in steps for line in step.splitlines())
+    lines = "".join(f"    {line}\n" for line in extra.splitlines())
+    return f"on: {on}\n{top}\njobs:\n  a:\n    runs-on: x\n{lines}    steps:\n{body}\n"
+
+
+def step(uses: str, *inputs: str, cond: str = "") -> str:
+    text = f"- uses: {uses}"
+    if cond:
+        text += f"\n  if: {cond}"
+    return text + ("\n  with:\n" + "\n".join(f"    {line}" for line in inputs) if inputs else "")
+
+
+# --- a cache in the job that publishes -----------------------------------------------------------
+
+
+def test_a_cache_before_npm_publish():
+    ((line, severity, message),) = wg011(job(CACHE, PUBLISH))
+    assert (line, severity) == (7, Severity.LOW)
+    assert "actions/cache restores a cache" in message and "'npm publish'" in message
+
+
+@pytest.mark.parametrize(
+    "cached",
+    [
+        step("actions/cache/restore@v4", "path: x"),
+        step("Swatinem/rust-cache@v2"),
+        step("actions/setup-go@v6"),
+        step("actions/setup-go@v3", "cache: true"),
+        step("actions/setup-node@v6", "cache: npm"),
+        step("actions/setup-python@v6", "cache: pip"),
+        step("ruby/setup-ruby@v1", "bundler-cache: true"),
+        step("astral-sh/setup-uv@v7", "enable-cache: true"),
+        step("gradle/actions/setup-gradle@v5"),
+        step("jdx/mise-action@v3"),
+        step("actions/setup-node@v6", "cache: ${{ github.event_name == 'push' && 'npm' || '' }}"),
+    ],
+)
+def test_steps_that_restore_a_cache(cached):
+    assert len(wg011(job(cached, PUBLISH))) == 1
+
+
+@pytest.mark.parametrize(
+    "clean",
+    [
+        step("actions/cache/save@v4", "path: x"),
+        step("actions/cache@v4", "lookup-only: true"),
+        step("actions/setup-go@v6", "cache: false"),
+        step("actions/setup-go@v3"),
+        step(f"actions/setup-go@{SHA}  # v3.5.0"),
+        step("actions/setup-node@v6"),
+        step("actions/setup-node@v6", "cache: ''"),
+        step("actions/setup-node@v6", "cache: ${{ matrix.cache }}"),
+        step("actions/setup-node@v6", "cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}"),
+        step("actions/setup-go@v6", "cache: ${{ !startsWith(github.ref, 'refs/') }}"),
+        step("astral-sh/setup-uv@v7"),  # 'auto' leaves the cache out of releases
+        step("gradle/actions/setup-gradle@v5", "cache-disabled: true"),
+        step("actions/cache@v4", cond="github.event_name == 'pull_request'"),
+        step("actions/cache@v4", cond="${{ github.event_name != 'push' }}"),
+    ],
+)
+def test_steps_that_do_not(clean):
+    assert wg011(job(clean, PUBLISH)) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm publish --access public",
+        "pnpm -r publish",
+        "NODE_AUTH_TOKEN=x npm publish",
+        "cd pkg && npm publish",
+        "if true; then cargo publish; fi",
+        "python -m twine upload dist/*",
+        "uv publish",
+        "npx semantic-release",
+        "npx --yes semantic-release",
+        'gh release upload "$TAG" dist/*',
+        "docker push ghcr.io/x/y",
+        "docker buildx build -t x --push .",
+        "goreleaser release --clean",
+    ],
+)
+def test_commands_that_publish(command):
+    assert len(wg011(job(CACHE, f"- run: |\n    set -e\n    {command}"))) == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo "run npm publish by hand"',
+        "# npm publish",
+        "npm publish --dry-run",
+        "goreleaser release --snapshot",
+        "gh release view v1",
+        "docker buildx build -t x .",
+        "npm run publish-docs",
+        "npm test",
+    ],
+)
+def test_commands_that_do_not(command):
+    assert wg011(job(CACHE, f"- run: |\n    {command}")) == []
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        step("pypa/gh-action-pypi-publish@release/v1"),
+        step("softprops/action-gh-release@v2"),
+        step("goreleaser/goreleaser-action@v6", "args: release --clean"),
+        step("docker/build-push-action@v6", "push: true"),
+        step("docker/build-push-action@v6", "push: ${{ github.event_name != 'pull_request' }}"),
+        step("docker/build-push-action@v6", "outputs: type=image,push=true"),
+        step("changesets/action@v1", "publish: npm run release"),
+    ],
+)
+def test_actions_that_publish(action):
+    assert len(wg011(job(CACHE, action))) == 1
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        step("goreleaser/goreleaser-action@v6", "args: release --snapshot"),
+        step("goreleaser/goreleaser-action@v6", "args: build"),
+        step("docker/build-push-action@v6"),
+        step("docker/build-push-action@v6", "push: ${{ github.event_name == 'pull_request' }}"),
+        step("changesets/action@v1"),
+    ],
+)
+def test_actions_that_do_not(action):
+    assert wg011(job(CACHE, action)) == []
+
+
+def test_many_variables_before_a_command_are_read_quickly():
+    line = 'A="x" ' * 2000
+    assert wg011(job(CACHE, f"- run: |\n    {line}npm test")) == []
+    assert len(wg011(job(CACHE, f"- run: |\n    {line}npm publish"))) == 1
+
+
+def test_an_image_built_from_the_actions_cache():
+    image = step(
+        "docker/build-push-action@v6",
+        "push: true",
+        "cache-from: |",
+        "  type=registry,ref=x",
+        "  type=gha,scope=${{ steps.x.outputs.y }}",
+    )
+    ((_, _, message),) = wg011(job(image))
+    assert "publishes an image built from a cache" in message
+    assert (
+        wg011(job(step("docker/build-push-action@v6", "push: true", "cache-from: type=registry,ref=x"))) == []
+    )
+
+
+def test_a_cache_after_the_last_publish_is_fine():
+    assert wg011(job(PUBLISH, CACHE)) == []
+
+
+# --- which runs count ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("on", ["pull_request", "merge_group"])
+def test_a_workflow_that_never_releases(on):
+    assert wg011(job(CACHE, PUBLISH, on=on)) == []
+
+
+@pytest.mark.parametrize("on", ["release", "workflow_dispatch", "schedule", "workflow_call", "workflow_run"])
+def test_other_triggers(on):
+    assert len(wg011(job(CACHE, PUBLISH, on=on))) == 1
+
+
+def test_a_cache_only_outside_the_release_run():
+    cached = step("actions/cache@v4", cond="${{ !startsWith(github.ref, 'refs/tags/') }}")
+    tagged = "- run: npm publish\n  if: startsWith(github.ref, 'refs/tags/')"
+    assert wg011(job(cached, tagged)) == []
+    assert wg011(job(cached, PUBLISH, on="{push: {tags: ['v*']}}")) == []
+    assert len(wg011(job(cached, PUBLISH, on="{push: {branches: [main]}}"))) == 1
+
+
+def test_a_publish_on_a_branch_with_another_name():
+    on = "{push: {branches: [trunk]}}"
+    publish = "- run: npm publish\n  if: github.ref == 'refs/heads/trunk'"
+    assert len(wg011(job(CACHE, publish, on=on))) == 1
+
+
+@pytest.mark.parametrize("mode", ["none", "write-only"])
+def test_cache_mode_turns_it_off(mode):
+    assert wg011(job(CACHE, PUBLISH, extra=f"cache-mode: {mode}")) == []
+    assert wg011(job(CACHE, PUBLISH, top=f"cache-mode: {mode}")) == []
+
+
+def test_the_jobs_cache_mode_wins():
+    assert len(wg011(job(CACHE, PUBLISH, top="cache-mode: none", extra="cache-mode: read"))) == 1
+
+
+def test_an_ignore_comment():
+    assert wg011(job(f"{CACHE}  # workflow-guard: ignore[WG011]", PUBLISH)) == []
+
+
+# --- artifacts from another job -------------------------------------------------------------------
+
+TWO_JOBS = """\
+on: push
+jobs:
+  build:
+    steps:
+      - uses: actions/cache@v4
+      - uses: actions/upload-artifact@v4
+        with: {{name: {up}}}
+  release:
+    needs: {needs}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {{{down}}}
+      - uses: softprops/action-gh-release@v2
+"""
+
+
+@pytest.mark.parametrize("down", ["name: dist", "", "pattern: d*", "name: '${{ env.X }}'"])
+def test_a_job_whose_artifacts_are_published(down):
+    ((line, _, message),) = wg011(TWO_JOBS.format(up="dist", needs="build", down=down))
+    assert line == 5
+    assert "job 'release' publishes this job's artifacts" in message
+
+
+def test_other_artifacts_or_no_needs():
+    assert wg011(TWO_JOBS.format(up="coverage", needs="build", down="name: dist")) == []
+    assert wg011(TWO_JOBS.format(up="coverage", needs="build", down="pattern: dist-*")) == []
+    assert wg011(TWO_JOBS.format(up="dist", needs="[]", down="name: dist")) == []
+
+
+def test_a_local_action_that_restores_a_cache(tmp_path):
+    action = tmp_path / ".github" / "actions" / "setup" / "action.yml"
+    flow = tmp_path / ".github" / "workflows" / "ci.yml"
+    action.parent.mkdir(parents=True)
+    flow.parent.mkdir(parents=True)
+    action.write_text("runs:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n")
+    flow.write_text(job("- uses: ./.github/actions/setup", PUBLISH))
+    files = [Workflow.load(action, str(action)), Workflow.load(flow, str(flow))]
+    link_local_calls(files)
+    assert [f.line for f in check(files[1]) if f.rule_id == "WG011"] == [7]
+
+
+# --- cache-mode: write for outsiders -------------------------------------------------------------
+
+PR_HEAD = step("actions/checkout@v6", "ref: ${{ github.event.pull_request.head.sha }}")
+TESTS = "- run: npm test"
+
+
+@pytest.mark.parametrize("on", ["pull_request_target", "issue_comment", "workflow_run"])
+@pytest.mark.parametrize("mode", ["write", "write-only"])
+def test_outsiders_may_write_the_cache(on, mode):
+    ((line, severity, message),) = wg011(job(TESTS, on=on, extra=f"cache-mode: {mode}"))
+    assert (line, severity) == (6, Severity.MEDIUM)
+    assert on in message and f"cache-mode: {mode}" in message
+
+
+def test_high_when_the_job_checks_out_their_code():
+    ((_, severity, _),) = wg011(job(PR_HEAD, on="pull_request_target", extra="cache-mode: write"))
+    assert severity == Severity.HIGH
+
+
+def test_one_finding_for_the_workflows_cache_mode():
+    text = job(TESTS, on="pull_request_target", top="cache-mode: write")
+    text += "  b:\n    runs-on: x\n    steps:\n" + "\n".join(f"      {x}" for x in PR_HEAD.splitlines())
+    ((line, severity, _),) = wg011(text)
+    assert (line, severity) == (2, Severity.HIGH)
+
+
+@pytest.mark.parametrize(
+    ("on", "extra"),
+    [
+        ("push", "cache-mode: write"),
+        ("pull_request", "cache-mode: write"),
+        ("pull_request_target", ""),
+        ("pull_request_target", "cache-mode: read"),
+        (
+            "pull_request_target",
+            "cache-mode: write\nif: github.event.pull_request.head.repo.full_name == github.repository",
+        ),
+        ("issue_comment", "cache-mode: write\nif: github.event.comment.author_association == 'OWNER'"),
+    ],
+)
+def test_nothing_opened(on, extra):
+    assert wg011(job(TESTS, on=on, extra=extra)) == []

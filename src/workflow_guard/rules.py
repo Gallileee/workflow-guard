@@ -17,7 +17,7 @@ from pathlib import Path
 
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
-from . import jscript
+from . import cache, jscript
 from .conditions import (
     ASSOCIATION,
     COMMENT,
@@ -1782,6 +1782,134 @@ def comment_commands(wf: Workflow) -> Iterator[Finding]:
             )
 
 
+# --- WG011 cache poisoning --------------------------------------------------------------------
+
+
+def _cache_mode(wf: Workflow, job: Node | None) -> Node | None:
+    """The ``cache-mode:`` that holds for a job: its own, else the workflow's."""
+    return get(job, "cache-mode") or get(wf.root, "cache-mode")
+
+
+def _low_trust_job(wf: Workflow, job_id: str) -> str | None:
+    """The event through which an outsider's run reaches this job with, by default, a read-only
+    cache; None when there is none or the job keeps outsiders out."""
+    triggers = wf.triggers()
+    if FORK_PR in triggers and not _job_keeps_forks_out(wf, job_id, FORK_PR):
+        return FORK_PR
+    if FORK_RUN in triggers and _fork_runs(wf) and not _job_keeps_forks_out(wf, job_id, FORK_RUN):
+        return FORK_RUN
+    if COMMENT in triggers and not _job_checks_commenter(wf, job_id):
+        return COMMENT
+    return None
+
+
+def _runs_outside_code(wf: Workflow, job_id: str, event: str) -> bool:
+    """A step of the job checks out the outsider's commit (see WG005, WG009 and WG010)."""
+    for step in _job_steps(wf, job_id):
+        ref = step.with_value("ref") or "" if (step.uses or "").startswith("actions/checkout@") else ""
+        if event == FORK_PR and _checks_out_pr_code(ref) and not _fork_guarded(wf, step, FORK_PR):
+            return True
+        if event == FORK_RUN and _names_run_head(ref) and not _fork_guarded(wf, step, FORK_RUN):
+            return True
+        if event == COMMENT and _checks_out_pr(step):
+            return True
+    return False
+
+
+def _opened_caches(wf: Workflow) -> Iterator[Finding]:
+    """``cache-mode: write`` for a job outsiders can start: GitHub's default there is ``read``."""
+    found: dict[int, tuple[Node, str, bool]] = {}
+    for job_id, job in wf.jobs():
+        mode = _cache_mode(wf, job)
+        if (scalar(mode) or "") not in cache.CACHE_WRITES or (event := _low_trust_job(wf, job_id)) is None:
+            continue
+        assert mode is not None
+        outside = _runs_outside_code(wf, job_id, event)
+        if id(mode) not in found or (outside and not found[id(mode)][2]):
+            found[id(mode)] = (mode, event, outside)
+    for mode, event, outside in found.values():
+        what = "and the job checks out their code" if outside else "with input an outsider controls"
+        yield _at(
+            wf,
+            mode,
+            "WG011",
+            Severity.HIGH if outside else Severity.MEDIUM,
+            f"'cache-mode: {scalar(mode)}' lets a run that anyone can start ('{event}') write to the default"
+            f" branch's cache, {what}; other workflows, releases included, then restore what it left there."
+            " Leave 'cache-mode' out (GitHub's default here is 'read')",
+        )
+
+
+def _cached_builds(
+    wf: Workflow, job_id: str, lookup: cache.Lookup, before: int | None = None
+) -> Iterator[tuple[int, Step, str]]:
+    """The job's steps that restore a cache in this run (position, step, action), up to and
+    including position ``before``."""
+    job = dict(wf.jobs()).get(job_id)
+    if (scalar(_cache_mode(wf, job)) or "") in cache.NO_RESTORE or not cache.may_run(job, lookup):
+        return
+    for i, step in enumerate(_job_steps(wf, job_id)):
+        if before is not None and i > before:
+            return
+        if cache.may_run(step.node, lookup) and (action := cache.restores(wf, step, lookup)):
+            yield i, step, action
+
+
+def _released_caches(wf: Workflow) -> Iterator[Finding]:
+    """Caches restored by a job before it publishes, or by a job whose artifacts another one
+    downloads and publishes."""
+    reported: set[int] = set()
+    for lookup in cache.runs(wf):
+        for job_id, job in wf.jobs():
+            if not cache.may_run(job, lookup):
+                continue
+            steps = _job_steps(wf, job_id)
+            published = [
+                (i, how)
+                for i, step in enumerate(steps)
+                if cache.may_run(step.node, lookup) and (how := cache.publishes(step, lookup))
+            ]
+            if not published:
+                continue
+            last, how = published[-1]
+            hits = [(s, a, "this job then publishes") for _, s, a in _cached_builds(wf, job_id, lookup, last)]
+            downloads = [d for s in steps[:last] if (d := cache.artifact(s, "actions/download-artifact"))]
+            for name in _needed_jobs(wf, job_id) if downloads else ():
+                uploads = [
+                    i
+                    for i, s in enumerate(_job_steps(wf, name))
+                    if (up := cache.artifact(s, "actions/upload-artifact"))
+                    and any(cache.same_artifact(up, down) for down in downloads)
+                ]
+                if uploads:
+                    where = f"job '{job_id}' publishes this job's artifacts"
+                    hits += [(s, a, where) for _, s, a in _cached_builds(wf, name, lookup, uploads[-1])]
+            for step, action, where in hits:
+                if id(step.node) in reported:
+                    continue
+                reported.add(id(step.node))
+                if any(step.node is steps[i].node for i, _ in published):
+                    does = f"{action} publishes an image built from a cache"
+                else:
+                    does = f"{action} restores a cache and {where} with '{how}'"
+                yield _at(
+                    wf,
+                    get(step.node, "uses") or step.node,
+                    "WG011",
+                    Severity.LOW,
+                    f"{does}: files another workflow run left"
+                    " in the cache can end up in the release. Build releases without a cache"
+                    " ('cache-mode: none' on the job, or turn it off in this step)",
+                )
+
+
+def cache_poisoning(wf: Workflow) -> Iterator[Finding]:
+    if wf.is_action:
+        return
+    yield from _opened_caches(wf)
+    yield from _released_caches(wf)
+
+
 RULES: tuple[Rule, ...] = (
     Rule(
         "WG001",
@@ -1898,6 +2026,20 @@ RULES: tuple[Rule, ...] = (
             "command must check who commented: github.event.comment.author_association in "
             "(OWNER, MEMBER, COLLABORATOR) in the job's if:, or the commenter's permission through "
             "the API. Matching the comment's text is not a check."
+        ),
+    ),
+    Rule(
+        "WG011",
+        "cache-poisoning",
+        "Release jobs that restore a cache, or outsiders' runs allowed to write one",
+        cache_poisoning,
+        help=(
+            "Every workflow run on the default branch shares one cache. Whatever a run was tricked "
+            "into saving there (by a compromised dependency, say) is restored by later runs, and a "
+            "job that restores it and publishes puts it into the release. Build releases without a "
+            "cache: cache-mode: none on the job. GitHub gives pull_request_target, issue_comment and "
+            "workflow_run runs a read-only cache; an explicit cache-mode: write takes that "
+            "protection away."
         ),
     ),
 )
