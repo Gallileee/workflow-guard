@@ -192,3 +192,17 @@ def test_fix_with_a_file_that_cannot_be_written(tmp_path, monkeypatch):
         path.chmod(0o644)
     assert "a.yml: error: cannot write" in err.getvalue()
     assert "a" * 40 in (path.parent / "b.yml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("event", ["issue_comment", "pull_request_target", "workflow_run"])
+def test_jobs_that_need_each_other_in_layers(tmp_path, monkeypatch, event):
+    """Each job needs the eight before it: billions of ways from the last to the first."""
+    jobs = "".join(
+        f"  a{i}:\n    runs-on: x\n    needs: [{', '.join(f'a{n}' for n in range(max(0, i - 8), i))}]\n"
+        f"    if: needs.a{i - 1}.outputs.x\n    steps:\n      - run: gh pr checkout 1\n"
+        for i in range(40)
+    )
+    repo_with(tmp_path, monkeypatch, a=f"on: {event}\npermissions: {{}}\njobs:\n{jobs}", b=GOOD)
+    code, out, _ = call()
+    assert code == 1
+    assert "x/other@v1" in out

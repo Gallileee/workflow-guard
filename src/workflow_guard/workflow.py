@@ -152,6 +152,9 @@ class Workflow:
     """The user's own actions that run an input as a script (``--script-input``): action in
     lower case -> input names in lower case. Added to ``scripts.SCRIPT_INPUTS``."""
 
+    answers: dict[tuple[object, ...], object] = field(default_factory=dict, repr=False)
+    """What ``rules.check`` has worked out about the jobs so far (see ``rules._per_job``)."""
+
     @classmethod
     def load(cls, path: Path, display_path: str | None = None) -> Workflow:
         try:

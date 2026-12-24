@@ -15,6 +15,8 @@ being checked. The run did fail, but without a finding:
   the console's encoding doesn't have (cp1250, cp1252). It is now printed as an escape.
 - An alias inside its own anchor, `"\UFFFFFFFF"`, a huge `%YAML` version, and very deep nesting of
   lists or of an `if:`. Aliases that double on each line kept the run busy without end.
+- Jobs that need each other in layers (`issue_comment` workflows): 14 of them took 8 seconds and each
+  further one about twice as long. 100 now take a second.
 - With `--fix`, a file that can't be written.
 
 Such a file is now reported as an error, the others are checked, and the exit code is 2. A bug in a

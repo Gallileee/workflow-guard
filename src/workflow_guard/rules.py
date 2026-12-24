@@ -11,9 +11,10 @@ import posixpath
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import lru_cache, wraps
 from itertools import groupby, product
 from pathlib import Path
+from typing import TypeVar
 
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
@@ -52,6 +53,8 @@ from .shell import always_fails, api_fails, script_outputs
 from .taint import INPUT, OUTSIDER, TOJSON, Taint, Tracker
 from .workflow import Step, Workflow, get, items, key_node, scalar
 
+_T = TypeVar("_T")
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -63,6 +66,24 @@ class Rule:
     """In words, since some rules have more than one; for ``--explain`` and the README's table."""
     help: str
     """Why it matters and how to fix it; shown by ``--explain`` and in code scanning (SARIF ``help``)."""
+
+
+def _per_job(function: Callable[..., _T]) -> Callable[..., _T]:
+    """Work out ``function(wf, job_id, ...)`` once per check. The rules ask about every job a job
+    needs, and those ask about theirs: with a few dozen jobs that need each other in layers,
+    the same questions would be asked millions of times.
+
+    ``seen`` (the jobs on the way, which cut a circle) isn't part of the question: it changes the
+    answer only in a circle of ``needs:``, which GitHub refuses to run."""
+
+    @wraps(function)
+    def once(wf: Workflow, job_id: str, *args: object) -> _T:
+        key = (function.__name__, job_id, *(a for a in args if not isinstance(a, frozenset)))
+        if key not in wf.answers:
+            wf.answers[key] = function(wf, job_id, *args)
+        return wf.answers[key]  # type: ignore[return-value]
+
+    return once
 
 
 def _at(
@@ -371,6 +392,7 @@ def _keeps_forks_out(node: Node | None, profile: str) -> bool:
         return False
 
 
+@_per_job
 def _job_keeps_forks_out(wf: Workflow, job_id: str, profile: str, seen: frozenset[str] = frozenset()) -> bool:
     """The job never runs for a fork: its ``if:`` keeps forks out, or a job it needs does (and
     this job's ``if:`` doesn't run it anyway with ``always()`` and the like)."""
@@ -1016,6 +1038,7 @@ class _Stop:
     otherwise it covers only the steps whose ``if:`` has its condition too."""
 
 
+@_per_job
 def _stops(wf: Workflow, job_id: str) -> list[_Stop]:
     """The job's steps that fail unless the commenter may write: one that asks and fails on a no,
     one that fails on the answer of a step before it that only reports (its ``if:`` is about
@@ -1195,6 +1218,7 @@ def _answers(wf: Workflow, job_id: str) -> list[Step]:
     return [step for step in _job_steps(wf, job_id) if _is_answer(step)]
 
 
+@lru_cache(maxsize=4096)
 def _is_answer(step: Step) -> bool:
     check = _permission_check(step)
     return check == _REPORTS or (check is None and _script_answers(step) is not None)
@@ -1496,6 +1520,7 @@ def _failure_after(wf: Workflow, job: Node | None, results: dict[str, str]) -> o
     return UNKNOWN
 
 
+@_per_job
 def _needed_results(wf: Workflow, job_id: str, seen: frozenset[str] = frozenset()) -> dict[str, str]:
     """How the jobs ``job_id`` needs end for a commenter who can't write, for the ones that
     don't succeed for them (see ``_stranger_result``). A needed job with a stop that may be
@@ -1568,6 +1593,7 @@ def _needs(job: Node | None) -> list[str]:
     return []
 
 
+@_per_job
 def _job_checks_commenter(wf: Workflow, job_id: str, seen: frozenset[str] = frozenset()) -> bool:
     """The job's ``if:`` checks who commented, or reads the answer of a permission step in a
     job it ``needs:`` so that it's false for a no, or a job it needs (directly or further up)
@@ -2087,6 +2113,7 @@ RULE_IDS = frozenset(r.id for r in RULES)
 def check(wf: Workflow, ignore: frozenset[str] = frozenset()) -> list[Finding]:
     """All findings for one workflow, minus ignored rules and inline ``ignore[...]`` comments."""
     found: list[Finding] = []
+    wf.answers.clear()
     for rule in RULES:
         if rule.id in ignore:
             continue

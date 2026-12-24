@@ -755,7 +755,7 @@ CHANGELOG.md.
   comment, and a `.prettierignore` that excludes `.github/` isn't read (use `--comment-spaces`).
 - A file that can't be checked (broken YAML, an alias inside its own anchor, aliases that stand for
   over 100,000 values, very deep nesting) is reported and makes the exit code 2; the other files are
-  still checked. There is no time limit per file.
+  still checked. There is no time limit per file, and a job with thousands of steps is slow.
 - `--fix` doesn't look into GitHub Enterprise Server (the API URL is fixed to api.github.com).
 
 ## Next steps
