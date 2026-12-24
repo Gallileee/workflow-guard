@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "file": "unsafe-workflow.yml",
+      "rule": "WG001",
+      "severity": "low",
+      "message": "'actions/checkout@v4' points to a tag or branch that can be moved; pin it to a full commit SHA"
+    },
+    {
+      "file": "unsafe-workflow.yml",
+      "rule": "WG002",
+      "severity": "medium",
+      "message": "no 'permissions:' at the top or in job(s) test; the GITHUB_TOKEN gets the repository default, which may allow writes. Add e.g. 'permissions: contents: read'"
+    },
+    {
+      "file": "unsafe-workflow.yml",
+      "rule": "WG004",
+      "severity": "high",
+      "message": "'github.head_ref' can be set by outsiders and is pasted into a script; pass it through 'env:' and use the variable instead"
+    },
+    {
+      "file": "unsafe-workflow.yml",
+      "rule": "WG006",
+      "severity": "low",
+      "message": "actions/checkout leaves the token in .git/config for later steps; set 'persist-credentials: false' unless a step pushes"
+    }
+  ]
+}

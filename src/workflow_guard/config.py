@@ -8,6 +8,7 @@ the same options in three places::
     fail-on: medium
     script-inputs:
       - my-org/deploy:commands
+    baseline: .github/workflow-guard-baseline.json
 
 It is looked up from the current directory upwards, stopping at the repository root (the folder
 with ``.git``); ``--config FILE`` names another file and ``--no-config`` skips it. Options given
@@ -27,7 +28,7 @@ from .rules import RULE_IDS
 from .scripts import parse_script_input
 
 NAMES = ("workflow-guard.yml", "workflow-guard.yaml")
-KEYS = ("ignore", "min-severity", "fail-on", "script-inputs")
+KEYS = ("ignore", "min-severity", "fail-on", "script-inputs", "baseline")
 
 
 class ConfigError(Exception):
@@ -41,6 +42,9 @@ class Config:
     min_severity: Severity | None = None
     fail_on: Severity | None = None
     script_inputs: tuple[str, ...] = field(default=())
+    baseline: Path | None = None
+    """Findings accepted earlier (see ``baseline.py``); read from the repository root, whatever
+    folder the tool is started in."""
 
 
 def find_config(start: Path) -> Path | None:
@@ -80,7 +84,7 @@ def parse_config(text: str, path: Path | None = None) -> Config:
     if data is None:
         return Config(path)
     if not isinstance(data, dict):
-        raise ConfigError("expected a mapping of settings (ignore, min-severity, fail-on, script-inputs)")
+        raise ConfigError(f"expected a mapping of settings ({', '.join(KEYS)})")
     unknown = sorted(str(key) for key in data if key not in KEYS)
     if unknown:
         raise ConfigError(f"unknown setting(s): {', '.join(unknown)}; known: {', '.join(KEYS)}")
@@ -94,13 +98,26 @@ def parse_config(text: str, path: Path | None = None) -> Config:
             parse_script_input(spec)
         except ValueError as e:
             raise ConfigError(f"'script-inputs': {e}") from None
+    baseline = data.get("baseline")
+    if baseline is not None and (not isinstance(baseline, str) or not baseline.strip()):
+        raise ConfigError("'baseline' must be a file name")
     return Config(
         path,
         ignore,
         _severity(data["min-severity"], "min-severity") if "min-severity" in data else None,
         _severity(data["fail-on"], "fail-on") if "fail-on" in data else None,
         script_inputs,
+        _from_root(path, baseline.strip()) if baseline is not None else None,
     )
+
+
+def _from_root(config: Path | None, name: str) -> Path:
+    """``name`` seen from the repository root (the folder that holds ``.github``), or from the
+    settings file's own folder when that is somewhere else."""
+    if config is None:
+        return Path(name)
+    folder = config.resolve().parent
+    return (folder.parent if folder.name == ".github" else folder) / name
 
 
 def load_config(path: Path) -> Config:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 
 
@@ -35,6 +35,9 @@ class Finding:
     rule_id: str
     severity: Severity
     message: str
+    about: str = field(default="", compare=False)
+    """What the finding covers that the message doesn't name (the job's secrets, say). A baseline
+    compares it too, so that a finding that grew is new."""
 
     def to_dict(self) -> dict[str, object]:
         return {

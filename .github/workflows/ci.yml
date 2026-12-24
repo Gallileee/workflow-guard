@@ -62,6 +62,12 @@ jobs:
           paths: tests/fixtures/unsafe-workflow.yml
           config: tests/fixtures/workflow-guard-config.yml
           format: text
+      - name: Findings in the baseline let it pass
+        uses: ./
+        with:
+          paths: tests/fixtures/unsafe-workflow.yml
+          baseline: tests/fixtures/unsafe-baseline.json
+          format: text
       - name: A custom action passes without script-inputs
         uses: ./
         with:
