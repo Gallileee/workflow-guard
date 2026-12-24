@@ -22,6 +22,8 @@ Measured on the corpus (654 files, 589 repositories):
 - Baseline: written for each repository, then every file moved down two lines; nothing was
   reported in any of the 589.
 
+Mutation checks: 28 mutants; 9 survived the first tests, none the ones added for them.
+
 Rejected: a rule for self-hosted runners on pull requests. The files don't say whether the
 repository is public, and the corpus has only a handful.
 
