@@ -32,6 +32,7 @@ deliberately small and readable: one file per concern, every rule explained belo
 | WG008 | secrets-exposure | medium; high for `toJSON(secrets)` | `${{ secrets.X }}` pasted into `run:` or a github-script: the secret becomes part of the script text, quotes or `$` in it break the script, and `set -x`, an error message or a process listing can show it (GitHub's log masking only catches exact matches). Pass it through `env:` and use `"$X"`. Also `toJSON(secrets)` anywhere (every secret in one value) and `secrets: inherit` on a reusable workflow from another repository (all secrets handed to code that lives elsewhere). Passing a secret to an action's `with:` is fine. |
 | WG009 | workflow-run | high for a checkout of the triggering commit or artifacts unpacked into the workspace before a `run:` step; medium for other artifact downloads | A `workflow_run` workflow runs with secrets and a write token, but the run that triggered it may have built a fork's pull request. Checking out `github.event.workflow_run.head_sha` (or `head_branch`, `head_repository`, `pull_requests`) runs the fork's code with those secrets; so does doing it in a script (`git checkout`, `git fetch`, `git switch`, `git reset`, `git pull`, `git worktree add` of the head, also through an `env:` variable, or `gh pr checkout` of its pull request). Its artifacts (`actions/download-artifact` with `run-id:`, `dawidd6/action-download-artifact`, `gh run download`, `downloadArtifact` in a github-script) are the fork author's files: unpacked into the workspace they can replace the repository's scripts and config that later steps run. Download to `${{ runner.temp }}` and treat the contents as data. A step whose `if:` (or its job's, or a needed job's) is false for a fork's run isn't reported: `github.event.workflow_run.head_repository.full_name == github.repository`, `github.event.workflow_run.event == 'push'`, `head_repository.fork == false`. When every workflow named under `on.workflow_run.workflows` is among the checked files and none runs on `pull_request` (or another `workflow_run`), nothing is reported: those runs only build this repository's own commits. A `branches:` filter under `on.workflow_run` doesn't change that and is named in the message: it matches the head branch of the fork's pull request, whose name the fork picks (`main` too). |
 | WG010 | comment-command | high for a checkout of the pull request; medium for a job with secrets | `issue_comment` runs with secrets and a write token, and anyone who can comment (on a public repository: anyone) starts it. A `/test` or `/deploy` job that checks out the pull request (`ref: refs/pull/${{ github.event.issue.number }}/head`, a ref from a step or job output, `gh pr checkout`, `git fetch origin pull/N/head`) or uses secrets other than `GITHUB_TOKEN` must check who commented. Counted as a check: a job `if:` (or a step's, for that step) on `github.event.comment.author_association`, `github.actor` / `github.triggering_actor` or the commenter's login that is false for everyone who can't write (an allow-list such as `== 'OWNER'`, `contains(fromJSON('["OWNER","MEMBER"]'), ...)` or `contains(fromJSON(vars.MAINTAINERS), github.actor)`); a deny-list such as `author_association != 'NONE'` or `github.actor != 'renovate[bot]'` is not, and the message names who still gets in; a step that asks for the commenter's permission (`getCollaboratorPermissionLevel`, `gh api .../collaborators/<user>/permission`, `actions-cool/check-user-permission`, `xt0rted/slash-command-action`, `peter-evans/slash-command-dispatch` and similar) *and fails on a no*: `core.setFailed`, `throw` or `process.exit(1)` in a github-script, `exit 1` or a `\| grep -q` that isn't the condition of an `if`/`&&`/`\|\|` in a script, `actions-cool/check-user-permission` only with `error-if-missing: true`, `sushichop/action-repository-permission` not with `relax: true`, and not with `continue-on-error: true`, covers the steps after it (a checkout or secret before it is reported, and the message names the late check); if its own `if:` may be false for a stranger, it covers only the steps whose `if:` has the same condition (the same parts joined by `&&`), and a job that needs it only if the job's `if:` has that condition read through the job's outputs (`needs.<job>.outputs.<name>` carrying exactly `${{ steps.<id>.outputs.<x> }}`); a step that only reports the answer covers the steps whose `if:` reads it (`steps.<id>.outputs...`, `steps.<id>.outcome`) and the jobs whose `if:` reads it through a job output (`needs.<job>.outputs.<name>`), if that `if:` is false for every answer someone who can't write gets: nothing (a misspelt or unset output), `false`, `none` or `read`. So `== 'true'` counts but `!= 'false'` and a bare `steps.perm.outputs.ok` (the text `false` is true in an `if:`) don't, and the message names the answers that still get through; a bash script that looks at who commented and writes its answer to `$GITHUB_OUTPUT` (`echo "trusted=false" >> "$GITHUB_OUTPUT"`) is such a step too, with the outputs it really writes for a stranger; or such a check in a job it `needs:` (anywhere in that job: when it fails, this job doesn't run). A check that stops the job or a needed job holds only for what doesn't run after a failure: a later step or a dependent job whose `if:` calls `always()`, `failure()` or `cancelled()` (`${{ !cancelled() }}` too) still runs for a stranger, unless the rest of its `if:` stops them (`always() && needs.gate.result == 'success'`), and the message names the function. The message names a weak `if:` in a needed job, and a permission step whose answer nothing waits for. Matching the comment's text (`startsWith(github.event.comment.body, '/test')`) is not a check, and the message says so. Also counted: a step that fails whenever it runs (`exit 1`, `core.setFailed`) with an `if:` that is true for every no a reporting step before it gives (`if: steps.perm.outputs.require-result != 'true'` then `run: exit 1`), and an `if:` that is never true for a comment (`github.event_name == 'push'`; in a run started by a comment `github.event_name` is `issue_comment`). Also a bash `run:` script that looks at who commented (through `${{ }}` or an `env:` variable it uses) and exits non-zero for every commenter who can't write, in a step that always runs (`case "$ASSOC" in OWNER|MEMBER|COLLABORATOR) ;; *) exit 1 ;; esac`); one that lets some through (a deny-list, an extra rule for pull request authors) is named in the message. A script only counts as a checkout when a git command (`fetch`, `checkout`...) or `gh pr checkout` is on the line with the pull request's ref: `echo "REF=refs/pull/..." >> $GITHUB_ENV` checks nothing out. |
+| WG011 | cache-poisoning | low; for an opened cache medium, high with a checkout of the outsider's code | A release built from the Actions cache: a job that restores a cache (`actions/cache`, `actions/setup-node` with `cache:`, `Swatinem/rust-cache`, `docker/build-push-action` with `cache-from: type=gha`, ...) and then publishes (`npm publish`, `gh release upload`, `pypa/gh-action-pypi-publish`, a pushed image, ...), or whose artifacts another job publishes. All runs on the default branch share one cache, so what a compromised dependency left there in a test run ends up in the release. Build releases without it: `cache-mode: none` on the job. Also `cache-mode: write` (or `write-only`) on a job that anyone can start (`pull_request_target`, `issue_comment`, `workflow_run`): GitHub gives those runs a [read-only cache](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) unless the workflow says otherwise. |
 
 ### Actions that run a script
 
@@ -129,6 +130,7 @@ Pin the action to a commit like any other: `workflow-guard --fix` turns `@v0.4.0
 | `min-severity` | `""` (the settings file's, else `low`) | hide findings below this level |
 | `config` | `""` (`.github/workflow-guard.yml` if there is one) | settings file; `none` reads none (see [Settings file](#settings-file)) |
 | `ignore` | `""` | comma-separated rule ids, e.g. `WG006`; added to the settings file's |
+| `baseline` | `""` (the settings file's) | findings accepted earlier; only new ones are reported (see [Baseline](#baseline)) |
 | `script-inputs` | `""` | your own actions that run an input as a script: `owner/repo:input[,input]`, separated by spaces or new lines (see [Actions that run a script](#actions-that-run-a-script)) |
 | `python-version` | `3.12` | Python that runs the tool; the job's own Python isn't changed |
 
@@ -155,6 +157,7 @@ min-severity: low               # low, medium, high
 fail-on: medium
 script-inputs:                  # your own actions that run an input as a script
   - my-org/deploy:commands
+baseline: .github/workflow-guard-baseline.json  # from the repository root
 ```
 
 All three ways of running workflow-guard read it: the command line and the pre-commit hook look
@@ -164,6 +167,32 @@ in the checked-out repository. Options given directly win (`--fail-on high` over
 input) names another file, `--no-config` (`config: none`) reads none. An unknown key, rule id or
 level stops the run with an error (exit 2), so a typo can't silently switch a setting off. The
 file isn't a workflow and isn't checked as one.
+
+### Baseline
+
+An older repository may have dozens of findings on the first run. A baseline accepts those and
+lets the check fail on new ones from the first day:
+
+```bash
+workflow-guard --write-baseline     # saves today's findings, .github/workflow-guard-baseline.json
+```
+
+Commit the file and name it in the settings file (`baseline: .github/workflow-guard-baseline.json`),
+with `--baseline FILE` or with the action's `baseline` input. From then on:
+
+- Only findings that aren't in it are reported and counted for `--fail-on`, in every format. The
+  summary says how many the baseline hides.
+- A finding is recognised by its file, rule, severity and message, not by its line, so edits above
+  it don't bring it back. One that gets more severe is new.
+- If a file has more findings of one kind than the baseline, all of that kind are shown: they
+  can't be told apart. For the same reason, replacing one with an identical one elsewhere in the
+  file isn't noticed.
+- When old findings are fixed, the run says so; `--write-baseline` again removes them. It keeps
+  what it says about files, rules and severities the run didn't look at.
+- A missing or broken baseline stops the run with exit code 2. A new version of workflow-guard may
+  word a message differently; its findings then show up once more, until you write the baseline again.
+
+The baseline is a readable JSON file: a pull request that adds to it shows what is being accepted.
 
 ### As a pre-commit hook
 
@@ -204,6 +233,8 @@ workflow-guard --fail-on high           # show everything, but only fail on high
 workflow-guard --ignore WG006           # skip rules
 workflow-guard --script-input my-org/deploy:commands  # an action of yours that runs an input
 workflow-guard --config ci/wg.yml       # another settings file (--no-config: none)
+workflow-guard --write-baseline         # accept today's findings (see Baseline)
+workflow-guard --baseline FILE          # report only what isn't in FILE
 workflow-guard --list-rules
 workflow-guard --fix                    # pin actions to commit SHAs (rewrites the files)
 ```
@@ -678,6 +709,14 @@ CHANGELOG.md.
   four common ways to download artifacts. Shell variables set inside the script (`SHA=...; git
   checkout $SHA`), other download actions, and what the job does with the files afterwards
   aren't analysed: any later `run:` step after an unpack into the workspace counts.
+- WG011 knows a list of actions and commands (`src/workflow_guard/cache.py`) and looks at one job
+  and the artifacts it downloads from the jobs it needs. It doesn't know what is in a cache, so a
+  cache the published files don't depend on is reported too. Not seen: a publish inside a script or
+  `npm run release`, inside a local action or reusable workflow, or with the API in a github-script;
+  caches that an action turns on by itself in some projects (`actions/setup-node` with npm in
+  `packageManager`, `astral-sh/setup-uv`'s `auto`); a called workflow that asks for
+  `cache-mode: write` when only its caller runs for outsiders. An input whose value isn't known
+  counts as no cache.
 - WG001 doesn't check that a SHA really belongs to the repository's tag (a SHA from a fork works
   on GitHub too).
 - `--fix` only fixes WG001. The other rules need a human decision (which permissions a job needs).

@@ -4,7 +4,37 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.48.0 — WG010: `switch` and `for await` in github-script checks
+## v0.49.0 — A baseline for older repositories, and WG011: releases built from a cache
+
+### Baseline: report only what's new
+
+```bash
+workflow-guard --write-baseline     # saves today's findings, .github/workflow-guard-baseline.json
+```
+
+- With `--baseline FILE`, `baseline:` in the settings file or the action's new `baseline` input,
+  the findings in that file are no longer reported and don't fail the check. New ones do.
+- Findings are recognised by file, rule, severity and message, so moved lines don't bring them
+  back. One that gets more severe is new.
+- The run says when findings of the baseline are gone. Writing it again removes them, and keeps the
+  entries for files, rules and severities the run didn't look at.
+- The JSON report has a `baselined` count when a baseline is used.
+
+### WG011 cache-poisoning
+
+- Low: a job restores the Actions cache and then publishes a package, a release or an image, or
+  another job publishes its artifacts. Any run on the default branch can leave files in that cache.
+  `cache-mode: none` on the job (or no cache in that step) fixes it.
+- Medium, or high when the job checks out the outsider's code: `cache-mode: write` or `write-only`
+  on a job anyone can start with `pull_request_target`, `issue_comment` or `workflow_run`. GitHub's
+  default there is a read-only cache.
+- `if:` conditions and inputs with `${{ }}` are evaluated for the runs the workflow can have, so a
+  cache that is only used outside releases isn't reported.
+
+With the default `--fail-on low` the new rule can fail a check that passed before: accept the
+findings with a baseline, or skip the rule with `ignore: [WG011]`.
+
+## v0.48.0 — WG010: `switch` and `for await` in github-script checks (2026-12-23)
 
 ### Checks written with `switch` are followed
 
@@ -36,7 +66,7 @@ switch (data.permission) {
   stall the linter. Values are now compared without writing them out, and the work budget counts
   every value looked at.
 
-## v0.47.0 — WG010: a github-script check is no longer taken to stop everyone when it may not
+## v0.47.0 — WG010: a github-script check is no longer taken to stop everyone when it may not (2026-12-23)
 
 ### A check that may let a stranger through is reported
 

@@ -1,5 +1,33 @@
 # Progress log
 
+## 2026-12-24: a baseline, and WG011 cache poisoning
+
+Why: the last weeks went into WG010's script evaluator. These two are for people who run the
+linter: a way to start using it in an old repository, and an attack no rule covered.
+
+Acceptance criteria: docs/plans/2026-12-24-baseline-and-cache-poisoning.md.
+
+Done:
+- `baseline.py`, `--baseline`, `--write-baseline`, the `baseline` setting and action input.
+- `cache.py` (what restores a cache, what publishes, for which run) and WG011 in `rules.py`.
+
+Measured on the corpus (654 files, 589 repositories):
+- The findings of WG001 to WG010 are the same as v0.48.0's. WG011 adds 78 in 34 repositories, all low;
+  no workflow there sets `cache-mode:` yet, so that half of the rule is covered by tests only.
+- 30 WG011 findings picked at random (of the first 69, before images with an expression in
+  `cache-from:` were counted) were read by hand: all 30 are a cache restored in a job that
+  publishes, or whose artifacts are published. Whether the cached files matter for what is
+  published wasn't checked for each.
+- Baseline: written for each repository, then every file moved down two lines; nothing was
+  reported in any of the 589.
+
+Rejected: a rule for self-hosted runners on pull requests. The files don't say whether the
+repository is public, and the corpus has only a handful.
+
+Next steps:
+1. WG011: publishes inside local actions and reusable workflows.
+2. "Too many paths" in jscript (see the entry below).
+
 ## 2026-12-23 (scheduled run): `switch` and `for await` in jscript
 
 Why: next step 1 of the entry below. `switch` was the construct most steps were given up on for
