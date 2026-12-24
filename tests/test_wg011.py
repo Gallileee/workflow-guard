@@ -101,6 +101,8 @@ def test_steps_that_do_not(clean):
         "docker build --push .",
         "docker buildx bake --push",
         'gh release create "$TAG" --title "Release $TAG" dist/*',
+        'gh release create v1 a.zip --notes "first line',
+        "gh release create v1 --generate-notes && npm publish",
         'gh release create "$TAG" -F notes.md "${files[@]}"',
         "pnpm -r publish",
         "NODE_AUTH_TOKEN=x npm publish",
