@@ -206,3 +206,55 @@ def test_jobs_that_need_each_other_in_layers(tmp_path, monkeypatch, event):
     code, out, _ = call()
     assert code == 1
     assert "x/other@v1" in out
+
+
+@pytest.mark.parametrize("fmt", ["text", "json", "sarif", "github"])
+def test_a_file_name_that_is_not_utf8(tmp_path, monkeypatch, fmt):
+    repo_with(tmp_path, monkeypatch, b=GOOD)
+    name = os.fsdecode(b"\xff.yml") if os.name == "posix" else "\ud800.yml"
+    try:
+        (tmp_path / ".github" / "workflows" / name).write_text(GOOD, encoding="utf-8")
+    except OSError:
+        pytest.skip("this file system has no such name")
+    assert call("--format", fmt)[0] == 1
+    assert call("--format", fmt, "--output", "report")[0] == 1
+    report = (tmp_path / "report").read_text(encoding="utf-8")
+    assert report.count("x/other@v1") == 2
+    if fmt in ("json", "sarif"):
+        json.dumps(json.loads(report), ensure_ascii=False).encode("utf-8")
+
+
+def test_the_reason_is_named(tmp_path, monkeypatch):
+    repo_with(tmp_path, monkeypatch, a=BROKEN["deep list"], c=BROKEN["deep condition"])
+    err = call()[2]
+    assert "a.yml: error: nested too deeply\n" in err
+    assert "c.yml: error: nested too deeply to check\n" in err
+
+
+def test_a_large_file_without_aliases_is_checked(tmp_path, monkeypatch):
+    monkeypatch.setattr("workflow_guard.workflow._MAX_ALIASED", 5)
+    repo_with(tmp_path, monkeypatch, a=GOOD)
+    assert call()[0] == 1
+
+
+def test_an_answer_about_one_event_is_not_used_for_another(tmp_path, monkeypatch):
+    """The job keeps the pull requests of forks out, but not the runs those started."""
+    text = """\
+on:
+  pull_request_target:
+  workflow_run:
+    workflows: [CI]
+permissions: {}
+jobs:
+  a:
+    if: github.event_name != 'pull_request_target'
+    runs-on: x
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+"""
+    repo_with(tmp_path, monkeypatch, a=text)
+    out = call()[1]
+    assert "WG009 [high]" in out and "WG005" not in out

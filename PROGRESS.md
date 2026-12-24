@@ -14,10 +14,11 @@ The slowest inputs: 14 jobs in layers of `needs:` took 7.6 s in WG010 and grew e
 question about a job is now answered once, 100 jobs take 1.2 s); 400 steps took 3.4 s, now 0.4 s.
 
 Measured on the corpus (654 files, 589 repositories): the output is byte for byte v0.49.0's.
-Mutation checks: MUT
+Mutation checks: 18 mutants; 7 survived the first tests, 2 still do on Windows: the guard for file names
+only Linux refuses, and clearing the answers before a second check of the same object.
 
 Rejected: a time limit per file. It needs a process per file. Time still grows with the square of the
-number of steps in a job, so a file of several thousand steps is slow (1,500 github-script steps: STEPS).
+number of steps in a job, so a file of several thousand steps is slow (3,000 checkouts in one `issue_comment` job: over 25 s).
 
 
 ## 2026-12-24: a baseline, and WG011 cache poisoning
