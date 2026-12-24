@@ -57,7 +57,7 @@ def _rule_descriptor(rule: Rule) -> dict[str, object]:
         "name": rule.name,
         "shortDescription": {"text": rule.summary},
         "fullDescription": {"text": rule.summary},
-        "help": {"text": rule.help or rule.summary},
+        "help": {"text": rule.help},
         "helpUri": f"{INFORMATION_URI}#rules",
         "properties": {"tags": ["security", "github-actions"]},
     }

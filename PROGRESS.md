@@ -1,5 +1,19 @@
 # Progress log
 
+## 2026-12-24: one bad file, and --explain
+
+Acceptance criteria: docs/plans/2026-12-24-one-bad-file-and-explain.md.
+
+Done:
+- `console.py` (escapes for every stream), an error per file instead of a traceback in `cli.py`, checks
+  for cyclic and doubling aliases in `workflow.py`.
+- `explain.py`: an example per rule, `--explain`, and the README's table from `RULES`.
+
+Found by running about 28 hostile files next to a normal one.
+MEASURED
+Rejected: a time limit per file. It needs a process per file, and no input found still runs away.
+
+
 ## 2026-12-24: a baseline, and WG011 cache poisoning
 
 Why: the last weeks went into WG010's script evaluator. These two are for people who run the

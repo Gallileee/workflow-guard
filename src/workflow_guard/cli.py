@@ -21,9 +21,10 @@ from .baseline import Baseline, BaselineError, Scope
 from .calls import link_local_calls
 from .config import Config, ConfigError, find_config, load_config
 from .console import Console, clean, one_line
+from .explain import explain, rule_id, rule_list
 from .fix import GitHubResolver, Resolver, fallback_gap, pin_actions
 from .model import Finding, Severity
-from .rules import RULE_IDS, RULES, check
+from .rules import RULE_IDS, check
 from .sarif import to_sarif
 from .scripts import merge_script_inputs, parse_script_input
 from .workflow import ACTION_FILES, Workflow, WorkflowError
@@ -61,6 +62,13 @@ def _parse_ids(text: str) -> frozenset[str]:
     if unknown:
         raise argparse.ArgumentTypeError(f"unknown rule(s): {', '.join(sorted(unknown))}")
     return ids
+
+
+def _rule_id(text: str) -> str:
+    try:
+        return rule_id(text) if text else ""
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def _severity(text: str) -> Severity:
@@ -177,6 +185,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-config", action="store_true", help="don't read a settings file")
     parser.add_argument("--list-rules", action="store_true", help="print the rules and exit")
+    parser.add_argument(
+        "--explain",
+        nargs="?",
+        const="",
+        type=_rule_id,
+        metavar="ID",
+        help="print what a rule finds, an example with its fix and how to accept a finding, and "
+        "exit; without an id, list the rules",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -245,8 +262,13 @@ def run(
     args = build_parser().parse_args(argv)
     out, err = Console(out), Console(err)
     if args.list_rules:
-        for rule in RULES:
-            print(f"{rule.id}  {rule.name:<22} {rule.summary}", file=out)
+        print(rule_list(), file=out)
+        return 0
+    if args.explain == "":
+        print(f"{rule_list()}\n\nMore on one of them: workflow-guard --explain WG001", file=out)
+        return 0
+    if args.explain is not None:
+        print(explain(args.explain), file=out)
         return 0
 
     try:
