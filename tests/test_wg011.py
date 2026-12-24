@@ -1,6 +1,7 @@
 """WG011: releases built from a cache, and outsiders' runs that may write one."""
 
 import textwrap
+import time
 
 import pytest
 
@@ -185,6 +186,25 @@ def test_many_variables_before_a_command_are_read_quickly():
     line = 'A="x" ' * 2000
     assert wg011(job(CACHE, f"- run: |\n    {line}npm test")) == []
     assert len(wg011(job(CACHE, f"- run: |\n    {line}npm publish"))) == 1
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "mvn ",
+        "npm -a ",
+        "yarn a ",
+        ":a:",
+        "gradle :a:",
+        "docker build ",
+        "docker build --cache-from ",
+        "a=b ",
+    ],
+)
+def test_long_lines_are_read_quickly(word):
+    start = time.perf_counter()
+    wg011(job(CACHE, "- run: |\n    gradle " + word * (40_000 // len(word))))
+    assert time.perf_counter() - start < 5
 
 
 def test_an_image_built_from_the_actions_cache():

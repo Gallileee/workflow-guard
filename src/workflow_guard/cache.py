@@ -12,14 +12,16 @@ A cache step counts when it certainly restores, a publishing step when it may pu
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 from yaml.nodes import Node, SequenceNode
 
 from .conditions import EVENT_NAME, UNKNOWN, evaluate, parse, text_value, truthy
 from .expressions import ExpressionError, find_expressions
 from .scripts import action_name
-from .workflow import Step, Workflow, get, items, scalar
+from .workflow import Step, Workflow, get, items, repo_root, scalar
 
 Lookup = Callable[[tuple[str, ...]], object]
 
@@ -49,22 +51,24 @@ _CACHES: dict[str, tuple[str, str]] = {
 }
 _GRADLE = ("gradle/actions/setup-gradle", "gradle/gradle-build-action")
 _DOCKER_BUILD = "docker/build-push-action"
+_DOCKER_BAKE = "docker/bake-action"
 _GHA_CACHE = re.compile(r"\btype=gha\b")
 _OLD_SETUP_GO = re.compile(r"(?:@|#\s*)v?[1-3](?:\.\d+)*\s*$")  # caches by default since v4
 
 # Actions that always publish what the job built, and ones that do when an input is set.
 _PUBLISHERS = {
     "pypa/gh-action-pypi-publish",
-    "softprops/action-gh-release",
-    "ncipollo/release-action",
     "svenstaro/upload-release-action",
     "actions/upload-release-asset",
-    "marvinpinto/action-automatic-releases",
     "js-devtools/npm-publish",
     "cycjimmy/semantic-release-action",
     "rubygems/release-gem",
 }
 _PUBLISHER_INPUTS = {
+    # A release without files has only notes and the source: nothing the job built.
+    "softprops/action-gh-release": ("files",),
+    "ncipollo/release-action": ("artifacts", "artifact"),
+    "marvinpinto/action-automatic-releases": ("files",),
     "changesets/action": ("publish",),
     "tauri-apps/tauri-action": ("tagname", "releaseid"),
 }
@@ -76,14 +80,34 @@ _START = (
     r"(?:(?:sudo|env|time|exec|npx|bunx|pnpm\s+dlx|yarn\s+dlx|pnpm\s+exec|uv\s+run|uvx|poetry\s+run"
     r"|bundle\s+exec|python3?\s+-m|(?:-y|--yes)|[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|[^\s\"']\S*)?)\s+)*"
 )
+_OPTIONS = r"(?:--?[\w-]+(?:=\S+)?\s+(?:[^\s;&|-][^\s;&|]*\s+)?){0,20}"  # `--filter x`, before a subcommand
+_WORDS = r"(?:[^\s;&|]+\s+){0,40}?"  # bounded, or a long line takes minutes
 _COMMANDS = re.compile(
-    _START + r"(?P<command>(?:npm|pnpm|bun|cargo|uv|poetry|flit|hatch|vsce|ovsx|lerna|changeset)\s+publish"
-    r"|(?:pnpm|yarn)\s+(?:-r|--recursive|npm)\s+publish|yarn\s+publish"
+    _START
+    + r"(?P<command>(?:npm|pnpm|bun|yarn|uv|poetry|flit|hatch|vsce|ovsx|lerna|changeset)\s+"
+    + _OPTIONS
+    + r"publish|cargo\s+(?:\+\S+\s+)?"
+    + _OPTIONS
+    + r"publish|yarn\s+"
+    + _WORDS
+    + r"npm\s+publish|(?:\./)?mvnw?(?:\.cmd)?\s+"
+    + _WORDS
+    + r"deploy|(?:\./)?gradlew?(?:\.bat)?\s+"
+    + _WORDS
+    + r"(?:[\w-]*:)*publish(?!\w*ToMavenLocal)\w*"
     r"|twine\s+upload|gem\s+push|helm\s+push|docker\s+push|dotnet\s+nuget\s+push"
     r"|gh\s+release\s+(?:create|upload)|semantic-release|goreleaser\s+release"
-    r"|docker\s+buildx\s+build(?=\s.*\s--push\b)"
+    r"|docker\s+(?:buildx\s+)?(?:build|bake)(?=\s(?:.*\s)?--push\b)"
     r")(?![\w-])(?P<rest>.*)"
 )
+_IMAGE_FROM_CACHE = re.compile(
+    _START + r"(?P<command>docker\s+(?:buildx\s+)?build)\s(?:.*\s)?--cache-from[\s=]\S*\btype=gha\b"
+)
+_BAKE_CACHE = re.compile(r"\.cache-from\+?=\S*\btype=gha\b")
+_PUSHED = re.compile(r"\b(?:push=true|type=registry)\b")
+# `gh release create TAG [files]`: the options that take a value.
+_GH_VALUES = {"-n", "--notes", "-F", "--notes-file", "-t", "--title", "--target", "-R", "--repo"}
+_GH_VALUES |= {"--discussion-category", "--notes-start-tag"}
 _REHEARSAL = re.compile(r"\s(?:--dry-run|--snapshot|--help)\b(?!=false)")
 
 
@@ -164,6 +188,51 @@ def _input(step: Step, name: str, lookup: Lookup) -> object:
     return ("".join(parts) + text[pos:]).strip()
 
 
+def _without_expressions(text: str) -> str:
+    rest = ""
+    for expr in reversed(list(find_expressions(text))):
+        text, rest = text[: expr.start], text[expr.end :] + rest
+    return text + rest
+
+
+def _go_module(wf: Workflow, step: Step) -> bool:
+    """setup-go finds something to cache by: go.mod or go.sum at the root, or the file it is told.
+    True when the repository itself isn't there to look at (only its workflows)."""
+    root = repo_root(Path(wf.path))
+    if root is None or not (root / ".git").exists() or step.with_value("cache-dependency-path"):
+        return True
+    return any((root / name).is_file() for name in ("go.mod", "go.sum"))
+
+
+def _script_lines(step: Step) -> list[str]:
+    run = scalar(get(step.node, "run")) or ""
+    return re.sub(r"\\\r?\n", " ", run).splitlines()
+
+
+def _releases_files(args: str) -> bool:
+    """``gh release create`` with these arguments attaches files (it names more than the tag)."""
+    words: list[str] = []
+    for closing in ("", '"', "'"):  # a quote may go on in the next line
+        try:
+            words = shlex.split(args + closing)
+            break
+        except ValueError:
+            continue
+    names, value = 0, False
+    for word in words:
+        if word in ("&&", "||", "|", ";", ">", ">>", "2>&1", "#"):
+            break
+        if value:
+            value = False
+        elif word.startswith("-"):
+            value = word in _GH_VALUES
+        else:
+            names += 1
+        if word.endswith(";"):
+            break
+    return names > 1
+
+
 def _is_true(value: object) -> bool:
     return isinstance(value, str) and value.lower() == "true"
 
@@ -187,10 +256,15 @@ def restores(wf: Workflow, step: Step, lookup: Lookup) -> str:
         return action if disabled == "" or str(disabled).lower() == "false" else ""
     if action == _DOCKER_BUILD:
         # Judged by the text: a scope like type=gha,scope=${{ ... }} doesn't change the answer.
-        sources, literal = step.with_value("cache-from") or "", ""
-        for expr in reversed(list(find_expressions(sources))):
-            sources, literal = sources[: expr.start], sources[expr.end :] + literal
-        return action if _GHA_CACHE.search(sources + literal) else ""
+        sources = _without_expressions(step.with_value("cache-from") or "")
+        return action if _GHA_CACHE.search(sources) else ""
+    if action == _DOCKER_BAKE:
+        return action if _BAKE_CACHE.search(_without_expressions(step.with_value("set") or "")) else ""
+    if not action:
+        for line in _script_lines(step):
+            if found := _IMAGE_FROM_CACHE.search(line):
+                return " ".join(found["command"].split())
+        return ""
     if action not in _CACHES:
         return ""
     name, default = _CACHES[action]
@@ -204,6 +278,8 @@ def restores(wf: Workflow, step: Step, lookup: Lookup) -> str:
         uses = get(step.node, "uses")
         line = wf.lines[uses.start_mark.line] if uses is not None else ""
         old = action == "actions/setup-go" and _OLD_SETUP_GO.search(line)
+        if action == "actions/setup-go" and not _go_module(wf, step):
+            return ""
         return action if default == _ON and not old else ""
     return action
 
@@ -223,14 +299,20 @@ def publishes(step: Step, lookup: Lookup) -> str:
         if action == _DOCKER_BUILD:
             push, outputs = _input(step, "push", lookup), _input(step, "outputs", lookup)
             pushed = push is UNKNOWN or _is_true(push)
-            return action if pushed or re.search(r"\bpush=true\b", str(outputs)) else ""
+            return action if pushed or _PUSHED.search(str(outputs)) else ""
+        if action == _DOCKER_BAKE:
+            push = _input(step, "push", lookup)
+            overrides = _without_expressions(step.with_value("set") or "")
+            return action if push is UNKNOWN or _is_true(push) or _PUSHED.search(overrides) else ""
         named = _PUBLISHER_INPUTS.get(action, ())
         return action if any(_input(step, key, lookup) != "" for key in named) else ""
-    run = scalar(get(step.node, "run")) or ""
-    for line in re.sub(r"\\\r?\n", " ", run).splitlines():
+    for line in _script_lines(step):
         found = _COMMANDS.search(line)
-        if found and not _REHEARSAL.search(found["rest"]):
-            return " ".join(found["command"].split())
+        while found:
+            command, rest = " ".join(found["command"].split()), found["rest"]
+            if not _REHEARSAL.search(rest) and (command != "gh release create" or _releases_files(rest)):
+                return command
+            found = _COMMANDS.search(line, found.start("rest"))
     return ""
 
 

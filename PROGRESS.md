@@ -12,17 +12,24 @@ Done:
 - `cache.py` (what restores a cache, what publishes, for which run) and WG011 in `rules.py`.
 
 Measured on the corpus (654 files, 589 repositories):
-- The findings of WG001 to WG010 are the same as v0.48.0's. WG011 adds 78 in 34 repositories, all low;
+- The findings of WG001 to WG010 are the same as v0.48.0's. WG011 adds 79 in 35 repositories, all low;
   9 workflows there set `cache-mode: read` and none `write`, so that half of the rule is covered by
   tests only.
 - 30 WG011 findings picked at random (of the first 69, before images with an expression in
-  `cache-from:` were counted) were read by hand: all 30 are a cache restored in a job that
+  `cache-from:` were counted) were read by hand: 29 are a cache restored in a job that
   publishes, or whose artifacts are published. Whether the cached files matter for what is
   published wasn't checked for each.
+  The other (gemaraproj/gemara) is a `setup-go` whose module is in `cmd/`, so it finds nothing to
+  cache by; with the whole repository checked out it is no longer reported (the corpus has only
+  the workflow files).
 - Baseline: written for each repository, then every file moved down two lines; nothing was
   reported in any of the 589.
 
 Mutation checks: 28 mutants; 9 survived the first tests, none the ones added for them.
+
+After an independent test of the pull request: paths in messages stay whole (every local action
+is called action.yml, so a new injection through another one was hidden), `Finding.about` for what a
+message doesn't name, an atomic write, more ways to publish and more events outsiders can start.
 
 Rejected: a rule for self-hosted runners on pull requests. The files don't say whether the
 repository is public, and the corpus has only a handful.

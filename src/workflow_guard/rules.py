@@ -24,6 +24,7 @@ from .conditions import (
     FORK_PR,
     FORK_RUN,
     NO_ANSWERS,
+    OPEN_EVENTS,
     PR_ASSOCIATION,
     UNKNOWN,
     UNTRUSTED_ASSOCIATIONS,
@@ -575,6 +576,12 @@ def _script_checks_out_run(run: str, head_vars: frozenset[str], run_vars: frozen
         if _GH_PR_CHECKOUT.search(line) and _names(line, _RUN_ANY, run_vars):
             return True
     return False
+
+
+def _script_checks_out(run: str, head: tuple[tuple[str, ...], ...], head_vars: frozenset[str]) -> bool:
+    """``git checkout/fetch/...`` of a commit named by ``head``, on one line."""
+    lines = run.replace("\\\n", " ").splitlines()
+    return any(_GIT_CHECKOUT.search(line) and _names(line, head, head_vars) for line in lines)
 
 
 def _branch_filter_note(wf: Workflow) -> str:
@@ -1601,14 +1608,15 @@ def _checks_out_pr(step: Step) -> bool:
     return _pr_script(scalar(get(step.node, "run")) or "")
 
 
-def _uses_secrets(node: Node, skip: tuple[Node, ...] = ()) -> bool:
+def _uses_secrets(node: Node, skip: tuple[Node, ...] = ()) -> set[str]:
     """``${{ secrets.X }}`` anywhere in ``node`` outside ``skip``, other than the GITHUB_TOKEN."""
-    return any(
-        path.segments[0] == "secrets" and path.segments[1:2] != ("github_token",)
+    return {
+        ".".join(path.segments)
         for text in _scalars(node, skip)
         for expr in find_expressions(text.value)
         for path in _paths(expr)
-    )
+        if path.segments[0] == "secrets" and path.segments[1:2] != ("github_token",)
+    }
 
 
 def _why_open(
@@ -1762,7 +1770,7 @@ def comment_commands(wf: Workflow) -> Iterator[Finding]:
         stop = first
         if stops:
             leaking = [step for step in open_steps if _uses_secrets(step.node)]
-            secrets = bool(leaking)
+            secrets = {name for step in leaking for name in _uses_secrets(step.node)}
             if leaking and all(id(step.node) in before for step in leaking):
                 stop = before[id(leaking[0].node)].step
                 late = anyway[id(leaking[0].node)]
@@ -1771,7 +1779,7 @@ def comment_commands(wf: Workflow) -> Iterator[Finding]:
             open_ids = {id(step.node) for step in open_steps}
             secrets = _uses_secrets(job, tuple(s.node for s in steps if id(s.node) not in open_ids))
         if secrets:
-            yield _at(
+            finding = _at(
                 wf,
                 key_node(get(wf.root, "jobs"), job_id) or job,
                 "WG010",
@@ -1780,6 +1788,7 @@ def comment_commands(wf: Workflow) -> Iterator[Finding]:
                 f" ('issue_comment'), without a check of who commented"
                 f"{_why_open(wf, job_id, 'job', job, stop=stop, anyway=late, skipped=skipped)}; {_ASK}",
             )
+            yield replace(finding, about=", ".join(sorted(secrets)))
 
 
 # --- WG011 cache poisoning --------------------------------------------------------------------
@@ -1800,17 +1809,27 @@ def _low_trust_job(wf: Workflow, job_id: str) -> str | None:
         return FORK_RUN
     if COMMENT in triggers and not _job_checks_commenter(wf, job_id):
         return COMMENT
+    for event in OPEN_EVENTS:
+        if event in triggers and not _job_keeps_forks_out(wf, job_id, event):
+            return event
     return None
 
 
 def _runs_outside_code(wf: Workflow, job_id: str, event: str) -> bool:
     """A step of the job checks out the outsider's commit (see WG005, WG009 and WG010)."""
+    job = dict(wf.jobs()).get(job_id)
     for step in _job_steps(wf, job_id):
         ref = step.with_value("ref") or "" if (step.uses or "").startswith("actions/checkout@") else ""
-        if event == FORK_PR and _checks_out_pr_code(ref) and not _fork_guarded(wf, step, FORK_PR):
-            return True
-        if event == FORK_RUN and _names_run_head(ref) and not _fork_guarded(wf, step, FORK_RUN):
-            return True
+        run = scalar(get(step.node, "run")) or ""
+        scopes = (wf.root, job, step.node)
+        if event == FORK_PR and not _fork_guarded(wf, step, FORK_PR):
+            head = _env_naming(_PR_HEAD, *scopes)
+            if _checks_out_pr_code(ref) or _pr_script(run) or _script_checks_out(run, _PR_HEAD, head):
+                return True
+        if event == FORK_RUN and not _fork_guarded(wf, step, FORK_RUN):
+            head, whole = _env_naming(_RUN_HEAD, *scopes), _env_naming(_RUN_ANY, *scopes)
+            if _names_run_head(ref) or _script_checks_out_run(run, head, whole):
+                return True
         if event == COMMENT and _checks_out_pr(step):
             return True
     return False
@@ -1819,17 +1838,19 @@ def _runs_outside_code(wf: Workflow, job_id: str, event: str) -> bool:
 def _opened_caches(wf: Workflow) -> Iterator[Finding]:
     """``cache-mode: write`` for a job outsiders can start: GitHub's default there is ``read``."""
     found: dict[int, tuple[Node, str, bool]] = {}
+    open_jobs: dict[int, list[str]] = {}
     for job_id, job in wf.jobs():
         mode = _cache_mode(wf, job)
         if (scalar(mode) or "") not in cache.CACHE_WRITES or (event := _low_trust_job(wf, job_id)) is None:
             continue
         assert mode is not None
+        open_jobs.setdefault(id(mode), []).append(job_id)
         outside = _runs_outside_code(wf, job_id, event)
         if id(mode) not in found or (outside and not found[id(mode)][2]):
             found[id(mode)] = (mode, event, outside)
     for mode, event, outside in found.values():
         what = "and the job checks out their code" if outside else "with input an outsider controls"
-        yield _at(
+        finding = _at(
             wf,
             mode,
             "WG011",
@@ -1838,6 +1859,7 @@ def _opened_caches(wf: Workflow) -> Iterator[Finding]:
             f" branch's cache, {what}; other workflows, releases included, then restore what it left there."
             " Leave 'cache-mode' out (GitHub's default here is 'read')",
         )
+        yield replace(finding, about="jobs " + ", ".join(sorted(open_jobs[id(mode)])))
 
 
 def _cached_builds(

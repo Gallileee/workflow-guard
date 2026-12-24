@@ -25,13 +25,8 @@ from pathlib import Path
 from .model import Finding, Severity
 
 VERSION = 1
-Key = tuple[str, str, str, str]
-"""File, rule, severity, message."""
-
-# Messages may name another file and line (`.github/workflows/ci.yml:12`), as seen from the
-# current directory; only the file's own name says the same thing from everywhere. A remote
-# workflow (`owner/repo/.github/workflows/x.yml@v1`) keeps its owner.
-_PLACE = re.compile(r"(?:[^\s'\"(),:]*[/\\])?([^\s'\"(),:/\\]+\.ya?ml)(?::\d+)*(?![\w@:])")
+Key = tuple[str, str, str, str, str]
+"""File, rule, severity, message, and what the message doesn't name (``Finding.about``)."""
 
 _LINE = re.compile(r"\bline \d+\b")  # "the step at line 12"
 
@@ -57,9 +52,23 @@ def _file(path: str | Path, folder: Path) -> str:
         return Path(path).resolve().as_posix()
 
 
-def _key(finding: Finding, folder: Path) -> Key:
-    message = _LINE.sub("a line", _PLACE.sub(r"\1", finding.message))
-    return _file(finding.path, folder), finding.rule_id, str(finding.severity), message
+def _keys(findings: Iterable[Finding], scope: Scope, folder: Path) -> list[Key]:
+    """Messages may name another checked file and a line (`.github/workflows/ci.yml:12`), as seen
+    from the current directory: there the file is written as seen from ``folder``, without the
+    line. Only the checked files are looked for, so other text (`owner/repo/.../ci.yml@v1`) stays."""
+    files = {f.as_posix(): _file(f, folder) for f in scope.files}
+    names = "|".join(re.escape(name) for name in sorted(files, key=len, reverse=True))
+    place = re.compile(rf"(?<![\w./\\-])({names})(?::\d+)?(?![\w/@-])")
+    return [
+        (
+            files.get(f.path) or _file(f.path, folder),
+            f.rule_id,
+            str(f.severity),
+            _LINE.sub("a line", place.sub(lambda m: files[m[1]], f.message)),
+            f.about,
+        )
+        for f in findings
+    ]
 
 
 @dataclass
@@ -90,6 +99,7 @@ class Baseline:
     def _entry(entry: object, number: int) -> Key:
         if isinstance(entry, dict):
             values = [entry.get(name) for name in ("file", "rule", "severity", "message")]
+            values.append(entry.get("about", ""))
             count = entry.get("count", 1)
             levels = {str(level) for level in Severity}
             if (
@@ -98,21 +108,35 @@ class Baseline:
                 and type(count) is int
                 and count > 0
             ):
-                file, rule, severity, message = map(str, values)
-                return file, rule, severity, message
+                file, rule, severity, message, about = map(str, values)
+                return file, rule, severity, message, about
         raise BaselineError(
             f"finding {number} needs file, rule, severity and message (text) and a count above 0"
         )
 
     def save(self, path: Path) -> None:
         entries = []
-        for (file, rule, severity, message), count in sorted(self.counts.items()):
+        for (file, rule, severity, message, about), count in sorted(self.counts.items()):
             entry: dict[str, object] = {"file": file, "rule": rule, "severity": severity, "message": message}
-            entries.append({**entry, "count": count} if count > 1 else entry)
-        text = json.dumps({"version": VERSION, "findings": entries}, indent=2, ensure_ascii=False)
-        # newline="": the same bytes on Windows, so rewriting it doesn't change every line.
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text + "\n")
+            if about:
+                entry["about"] = about
+            if count > 1:
+                entry["count"] = count
+            entries.append(entry)
+        data = {"version": VERSION, "findings": entries}
+        try:
+            text = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:  # YAML's "\ud800" is half a character: only JSON's \ud800 can say it
+            text = json.dumps(data, indent=2).encode("utf-8")
+        # Bytes: the same on Windows, so rewriting it doesn't change every line. Written next to
+        # the old file and moved over it, so a failure leaves that one whole.
+        target = path.resolve()  # a link stays a link
+        draft = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        try:
+            draft.write_bytes(text + b"\n")
+            os.replace(draft, target)
+        finally:
+            draft.unlink(missing_ok=True)
 
     def _looked_at(self, scope: Scope) -> set[Key]:
         """The entries this run would have found again if they were still there. A deleted file
@@ -131,12 +155,12 @@ class Baseline:
         folder = path.resolve().parent
         looked_at = self._looked_at(scope)
         counts = Counter({key: n for key, n in self.counts.items() if key not in looked_at})
-        counts.update(_key(f, folder) for f in findings)
+        counts.update(_keys(findings, scope, folder))
         return Baseline(folder, counts)
 
     def new(self, findings: Sequence[Finding], scope: Scope) -> tuple[list[Finding], list[str]]:
         """The findings that aren't in the baseline, and notes for the person reading them."""
-        keys = [_key(f, self.folder) for f in findings]
+        keys = _keys(findings, scope, self.folder)
         now = Counter(keys)
         notes = []
         for key in dict.fromkeys(keys):

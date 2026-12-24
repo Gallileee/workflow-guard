@@ -439,6 +439,14 @@ _PROFILES: dict[str, dict[tuple[str, ...], object]] = {
         (*_EVENT, "sender", "login"): STRANGER,
     },
 }
+OPEN_EVENTS = ("issues", "discussion", "discussion_comment", "commit_comment", "watch", "fork")
+"""More events anyone can cause on a public repository; who did is under ``github.event`` as the
+``user`` or the ``author_association`` of the issue, discussion or comment, and the ``sender``."""
+for _name in OPEN_EVENTS:
+    _PROFILES[_name] = {
+        (*_EVENT, "sender", "login"): STRANGER,
+        **{(*_EVENT, what, "user", "login"): STRANGER for what in ("issue", "discussion", "comment")},
+    }
 _COMMON: dict[tuple[str, ...], object] = {
     ("github", "repository"): _OWN,
     ("github", "repository_owner"): _OWN,
@@ -464,6 +472,8 @@ def _stranger_lookup(association: str, profile: str = COMMENT) -> Callable[[tupl
         if profile == COMMENT and path in LOGINS:
             return STRANGER
         if profile == FORK_PR and path == PR_ASSOCIATION:
+            return association
+        if profile in OPEN_EVENTS and path[:2] == _EVENT and path[3:] == ("author_association",):
             return association
         if path in known:
             return known[path]

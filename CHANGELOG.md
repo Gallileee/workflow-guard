@@ -15,7 +15,7 @@ workflow-guard --write-baseline     # saves today's findings, .github/workflow-g
 - With `--baseline FILE`, `baseline:` in the settings file or the action's new `baseline` input,
   the findings in that file are no longer reported and don't fail the check. New ones do.
 - Findings are recognised by file, rule, severity and message, so moved lines don't bring them
-  back. One that gets more severe is new.
+  back. One that gets more severe is new, and so is one that covers another secret or job.
 - The run says when findings of the baseline are gone. Writing it again removes them, and keeps the
   entries for files, rules and severities the run didn't look at.
 - The JSON report has a `baselined` count when a baseline is used.
@@ -26,8 +26,8 @@ workflow-guard --write-baseline     # saves today's findings, .github/workflow-g
   another job publishes its artifacts. Any run on the default branch can leave files in that cache.
   `cache-mode: none` on the job (or no cache in that step) fixes it.
 - Medium, or high when the job checks out the outsider's code: `cache-mode: write` or `write-only`
-  on a job anyone can start with `pull_request_target`, `issue_comment` or `workflow_run`. GitHub's
-  default there is a read-only cache.
+  on a job anyone can start with `pull_request_target`, `issue_comment`, `workflow_run`, `issues`,
+  `discussion`, `discussion_comment`, `commit_comment`, `watch` or `fork`. GitHub's default there is a read-only cache.
 - `if:` conditions and inputs with `${{ }}` are evaluated for the runs the workflow can have, so a
   cache that is only used outside releases isn't reported.
 
