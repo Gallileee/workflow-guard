@@ -88,6 +88,19 @@ def test_steps_that_do_not(clean):
     "command",
     [
         "npm publish --access public",
+        "pnpm --filter x publish",
+        "pnpm --filter=x -r publish --no-git-checks",
+        "yarn workspace x npm publish",
+        "cargo +stable publish",
+        "cargo publish -p x",
+        "./mvnw -B -DskipTests clean deploy",
+        "mvn deploy",
+        "./gradlew build :lib:publish",
+        "gradle publishPlugins",
+        "docker build --push .",
+        "docker buildx bake --push",
+        'gh release create "$TAG" --title "Release $TAG" dist/*',
+        'gh release create "$TAG" -F notes.md "${files[@]}"',
         "pnpm -r publish",
         "NODE_AUTH_TOKEN=x npm publish",
         "cd pkg && npm publish",
@@ -116,6 +129,15 @@ def test_commands_that_publish(command):
         "gh release view v1",
         "docker buildx build -t x .",
         "npm run publish-docs",
+        "pnpm --filter x run publish",
+        "mvn verify",
+        "mvn verify && ./deploy",
+        "./gradlew publishToMavenLocal",
+        "./gradlew publishAllPublicationsToMavenLocal",
+        "docker buildx bake",
+        'gh release create "$TAG" --generate-notes',
+        "gh release create v1 --title 'A b' --notes-file notes.md && echo done",
+        'gh release create v1 --notes "first line',
         "npm test",
     ],
 )
@@ -127,7 +149,10 @@ def test_commands_that_do_not(command):
     "action",
     [
         step("pypa/gh-action-pypi-publish@release/v1"),
-        step("softprops/action-gh-release@v2"),
+        step("softprops/action-gh-release@v2", "files: dist/*"),
+        step("ncipollo/release-action@v1", "artifacts: dist/*"),
+        step("docker/bake-action@v6", "push: true"),
+        step("docker/bake-action@v6", "set: '*.output=type=registry'"),
         step("goreleaser/goreleaser-action@v6", "args: release --clean"),
         step("docker/build-push-action@v6", "push: true"),
         step("docker/build-push-action@v6", "push: ${{ github.event_name != 'pull_request' }}"),
@@ -145,6 +170,9 @@ def test_actions_that_publish(action):
         step("goreleaser/goreleaser-action@v6", "args: release --snapshot"),
         step("goreleaser/goreleaser-action@v6", "args: build"),
         step("docker/build-push-action@v6"),
+        step("docker/bake-action@v6"),
+        step("softprops/action-gh-release@v2"),  # only notes: nothing built here is released
+        step("ncipollo/release-action@v1", "body: x"),
         step("docker/build-push-action@v6", "push: ${{ github.event_name == 'pull_request' }}"),
         step("changesets/action@v1"),
     ],
@@ -172,6 +200,43 @@ def test_an_image_built_from_the_actions_cache():
     assert (
         wg011(job(step("docker/build-push-action@v6", "push: true", "cache-from: type=registry,ref=x"))) == []
     )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "docker buildx build --cache-from type=gha --push .",
+        "docker buildx build --push --cache-from=type=gha,scope=x .",
+        "docker buildx build --push . --cache-from type=registry,ref=x --cache-from type=gha",
+    ],
+)
+def test_an_image_built_by_a_command_from_the_actions_cache(line):
+    ((_, _, message),) = wg011(job(f"- run: {line}"))
+    assert "publishes an image built from a cache" in message
+    assert wg011(job("- run: docker buildx build --push --cache-from type=registry,ref=x .")) == []
+
+
+def test_a_bake_from_the_actions_cache():
+    bake = step("docker/bake-action@v6", "push: true", "set: '*.cache-from=type=gha'")
+    assert len(wg011(job(bake))) == 1
+
+
+def test_setup_go_caches_only_with_a_go_mod_at_the_root(tmp_path):
+    flow = tmp_path / ".github" / "workflows" / "ci.yml"
+    flow.parent.mkdir(parents=True)
+
+    def lines(text):
+        flow.write_text(text)
+        return [f.line for f in check(Workflow.load(flow, str(flow))) if f.rule_id == "WG011"]
+
+    plain = job(step("actions/setup-go@v6", "go-version-file: cmd/go.mod"), PUBLISH)
+    assert lines(plain) == [7]  # only the workflows are here: nothing is known about go.mod
+    (tmp_path / ".git").mkdir()
+    assert lines(plain) == []
+    path = job(step("actions/setup-go@v6", "cache-dependency-path: cmd/go.sum"), PUBLISH)
+    assert lines(path) == [7]
+    (tmp_path / "go.mod").write_text("module x\n")
+    assert lines(plain) == [7]
 
 
 def test_a_cache_after_the_last_publish_is_fine():
@@ -248,6 +313,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: {{{down}}}
       - uses: softprops/action-gh-release@v2
+        with: {{files: dist/*}}
 """
 
 
@@ -286,7 +352,20 @@ PR_HEAD = step("actions/checkout@v6", "ref: ${{ github.event.pull_request.head.s
 TESTS = "- run: npm test"
 
 
-@pytest.mark.parametrize("on", ["pull_request_target", "issue_comment", "workflow_run"])
+OUTSIDER_EVENTS = [
+    "pull_request_target",
+    "issue_comment",
+    "workflow_run",
+    "issues",
+    "discussion",
+    "discussion_comment",
+    "commit_comment",
+    "watch",
+    "fork",
+]
+
+
+@pytest.mark.parametrize("on", OUTSIDER_EVENTS)
 @pytest.mark.parametrize("mode", ["write", "write-only"])
 def test_outsiders_may_write_the_cache(on, mode):
     ((line, severity, message),) = wg011(job(TESTS, on=on, extra=f"cache-mode: {mode}"))
@@ -299,6 +378,13 @@ def test_outsiders_may_write_the_cache(on, mode):
     [
         ("pull_request_target", PR_HEAD),
         ("workflow_run", step("actions/checkout@v6", "ref: ${{ github.event.workflow_run.head_sha }}")),
+        ("pull_request_target", "- run: gh pr checkout ${{ github.event.number }}"),
+        ("pull_request_target", "- run: git fetch origin pull/1/head && git checkout FETCH_HEAD"),
+        (
+            "pull_request_target",
+            "- run: git checkout $SHA\n  env: {SHA: '${{ github.event.pull_request.head.sha }}'}",
+        ),
+        ("workflow_run", "- run: git checkout ${{ github.event.workflow_run.head_sha }}"),
         ("issue_comment", "- run: gh pr checkout ${{ github.event.issue.number }}"),
     ],
 )
@@ -336,6 +422,11 @@ def test_one_finding_for_the_workflows_cache_mode():
             "pull_request_target",
             "cache-mode: write\nif: github.event.pull_request.head.repo.full_name == github.repository",
         ),
+        ("issues", "cache-mode: write\nif: github.event.issue.author_association == 'OWNER'"),
+        ("issues", "cache-mode: write\nif: github.event.issue.user.login == 'me'"),
+        ("issues", "cache-mode: write\nif: github.actor == 'me'"),
+        ("discussion_comment", "cache-mode: write\nif: github.event.comment.author_association == 'OWNER'"),
+        ("[push, watch]", "cache-mode: write\nif: github.event_name == 'push'"),
         ("issue_comment", "cache-mode: write\nif: github.event.comment.author_association == 'OWNER'"),
     ],
 )

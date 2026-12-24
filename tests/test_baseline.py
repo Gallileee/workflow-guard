@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -154,6 +155,96 @@ def test_line_numbers_in_the_same_file_do_not_matter():
     FLOW.write_text("#\n" + text)
     assert "line 9" in cli()[1]
     assert cli("--baseline", str(BASELINE))[1] == ""
+
+
+def composite(name, body):
+    path = Path(name) / "action.yml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("runs:\n  using: composite\n  steps:\n" + body)
+    return path
+
+
+def test_the_same_injection_through_another_file_is_new():
+    """Every local action is called action.yml, so the file's name alone says nothing."""
+    composite("shared", "    - shell: bash\n      run: echo ${{ inputs.title }}\n")
+    call = "    - uses: ./shared\n      with: {title: '${{ github.event.issue.title }}'}\n"
+    first = composite(".github/actions/a", call)
+    paths = ["shared/action.yml", ".github/actions/a/action.yml"]
+    cli("--write-baseline", *paths)
+    assert cli("--baseline", str(BASELINE), *paths)[0] == 0
+    first.unlink()
+    composite(".github/actions/b", call)
+    code, out, _ = cli("--baseline", str(BASELINE), "shared/action.yml", ".github/actions/b/action.yml")
+    assert code == 1
+    assert "WG004" in out
+
+
+def test_messages_with_paths_match_from_any_folder(repo, monkeypatch):
+    composite(".github/actions/greet", "    - shell: bash\n      run: echo ${{ inputs.title }}\n")
+    FLOW.write_text(
+        OLD + "      - uses: ./.github/actions/greet\n"
+        "        with: {title: '${{ github.event.head_commit.message }}'}\n"
+    )
+    cli("--write-baseline")
+    monkeypatch.chdir(repo / ".github" / "workflows")
+    args = ("ci.yml", "../actions/greet/action.yml", str(repo / "x" / ".." / ".github" / "workflows"))
+    assert cli("--baseline", str(repo / BASELINE), *args[:2])[1] == ""
+
+
+COMMENT = (
+    "on: issue_comment\npermissions: {}\njobs:\n  a:\n    runs-on: x\n    steps:\n"
+    "      - run: ./deploy.sh\n        env: {KEY: '${{ secrets.TEST_KEY }}'}\n"
+)
+
+
+def test_another_secret_in_an_open_job_is_new():
+    FLOW.write_text(COMMENT)
+    assert "uses secrets" in cli()[1]
+    cli("--write-baseline")
+    assert "secrets.test_key" in BASELINE.read_text(encoding="utf-8")
+    assert cli("--baseline", str(BASELINE))[0] == 0
+    FLOW.write_text(COMMENT + "      - run: ./x.sh\n        env: {KEY: '${{ secrets.PROD_KEY }}'}\n")
+    code, out, _ = cli("--baseline", str(BASELINE))
+    assert code == 1
+    assert "WG010" in out
+
+
+def test_another_job_that_may_write_the_cache_is_new():
+    text = "on: pull_request_target\npermissions: {}\ncache-mode: write\njobs:\n  a:\n    steps: []\n"
+    FLOW.write_text(text)
+    cli("--write-baseline")
+    assert cli("--baseline", str(BASELINE))[0] == 0
+    FLOW.write_text(text + "  b:\n    steps: []\n")
+    assert "WG011" in cli("--baseline", str(BASELINE))[1]
+
+
+def test_text_that_is_not_unicode():
+    FLOW.write_text(OLD.replace("actions/checkout@v4", '"x/\\ud800@v1"'))
+    assert cli("--write-baseline")[0] == 0
+    assert cli("--baseline", str(BASELINE))[0] == 0
+
+
+def test_a_failed_write_keeps_the_old_baseline(monkeypatch):
+    cli("--write-baseline")
+    before = BASELINE.read_bytes()
+    FLOW.write_text(OLD + "      - uses: a/b@v1\n")
+
+    def fail(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("os.replace", fail)
+    code, _, err = cli("--write-baseline")
+    assert code == 2
+    assert "cannot write" in err
+    assert BASELINE.read_bytes() == before
+    assert [p.name for p in BASELINE.parent.iterdir() if "baseline" in p.name] == [BASELINE.name]
+
+
+def test_a_huge_value_is_read_quickly():
+    FLOW.write_text(OLD.replace("actions/checkout@v4", "x/" + "a/" * 40_000 + "b@v1"))
+    start = time.perf_counter()
+    cli("--write-baseline")
+    assert time.perf_counter() - start < 5
 
 
 def test_formats():
