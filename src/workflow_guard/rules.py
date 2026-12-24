@@ -934,13 +934,13 @@ _MAX_FILES = 32
 def _repo_file(repo: str, path: str) -> str | None:
     """The text of a file of the repository (``path`` relative to its root), or None if it isn't
     there, is out of the repository (also through a link), is too big or isn't UTF-8."""
-    root = Path(repo).resolve()
-    target = (root / path).resolve()
     try:
+        root = Path(repo).resolve()
+        target = (root / path).resolve()
         if not target.is_relative_to(root) or not target.is_file() or target.stat().st_size > _MAX_FILE:
             return None
         return target.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except (OSError, ValueError):  # ValueError: not UTF-8, or a name no file can have
         return None
 
 

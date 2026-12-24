@@ -15,6 +15,7 @@ GitHub-specific choices (see README, "Code scanning"):
 from __future__ import annotations
 
 import hashlib
+import os
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import PurePosixPath, PureWindowsPath
@@ -31,18 +32,23 @@ FINGERPRINT_KEY = "workflowGuard/v1"
 LEVELS = {Severity.LOW: "note", Severity.MEDIUM: "warning", Severity.HIGH: "error"}
 
 
+def _quote(path: str, safe: str = "/") -> str:
+    """Percent-encode the bytes the file system uses: a name needn't be valid UTF-8."""
+    return quote(os.fsencode(path), safe=safe)
+
+
 def artifact_location(path: str) -> dict[str, str]:
     """A relative path stays relative to the checkout (``%SRCROOT%``), which is what code
     scanning needs to link a result to a file. Absolute paths become ``file:`` URIs."""
     posix = path.replace("\\", "/")
     # Built by hand: PurePath.as_uri() is deprecated since Python 3.14.
     if PureWindowsPath(path).is_absolute() and PureWindowsPath(path).drive:
-        return {"uri": "file:///" + quote(PureWindowsPath(path).as_posix(), safe="/:")}
+        return {"uri": "file:///" + _quote(PureWindowsPath(path).as_posix(), safe="/:")}
     if PurePosixPath(posix).is_absolute():
-        return {"uri": "file://" + quote(posix, safe="/")}
+        return {"uri": "file://" + _quote(posix)}
     while posix.startswith("./"):
         posix = posix[2:]
-    return {"uri": quote(posix, safe="/"), "uriBaseId": "%SRCROOT%"}
+    return {"uri": _quote(posix), "uriBaseId": "%SRCROOT%"}
 
 
 def _rule_descriptor(rule: Rule) -> dict[str, object]:
@@ -66,7 +72,7 @@ def _fingerprints(findings: Sequence[Finding]) -> list[str]:
         key = (f.rule_id, f.path, f.message)
         seen[key] += 1
         raw = "\0".join((*key, str(seen[key])))
-        result.append(hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32])
+        result.append(hashlib.sha256(raw.encode("utf-8", "backslashreplace")).hexdigest()[:32])
     return result
 
 

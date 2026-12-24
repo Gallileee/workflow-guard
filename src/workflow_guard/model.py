@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import IntEnum
 
+from .console import clean
+
 
 class Severity(IntEnum):
     """How bad a finding is. Ordered, so ``--fail-on medium`` can compare."""
@@ -41,7 +43,7 @@ class Finding:
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "path": self.path,
+            "path": clean(self.path),
             "line": self.line,
             "column": self.column,
             "rule": self.rule_id,

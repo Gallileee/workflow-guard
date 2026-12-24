@@ -20,7 +20,11 @@ __all__ = ["Project", "call_site", "file_key", "repo_root"]
 
 def file_key(path: str | Path) -> str:
     """A file's identity: its resolved path, case-folded where the file system ignores case."""
-    return os.path.normcase(str(Path(path).resolve()))
+    try:
+        path = Path(path).resolve()
+    except ValueError:  # a NUL or half a character in a `uses: ./...`: no file has that name
+        pass
+    return os.path.normcase(str(path))
 
 
 def call_site(wf: Workflow, uses: Node | None) -> str:
