@@ -13,7 +13,8 @@ Done:
 
 Measured on the corpus (654 files, 589 repositories):
 - The findings of WG001 to WG010 are the same as v0.48.0's. WG011 adds 78 in 34 repositories, all low;
-  no workflow there sets `cache-mode:` yet, so that half of the rule is covered by tests only.
+  9 workflows there set `cache-mode: read` and none `write`, so that half of the rule is covered by
+  tests only.
 - 30 WG011 findings picked at random (of the first 69, before images with an expression in
   `cache-from:` were counted) were read by hand: all 30 are a cache restored in a job that
   publishes, or whose artifacts are published. Whether the cached files matter for what is
