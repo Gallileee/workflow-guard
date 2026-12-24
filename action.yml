@@ -40,6 +40,12 @@ inputs:
     description: Comma-separated rule ids to skip, e.g. WG006 (added to the settings file's).
     required: false
     default: ""
+  baseline:
+    description: >-
+      Findings accepted earlier (written with workflow-guard --write-baseline): only new ones are
+      reported. Empty uses the settings file's, if any.
+    required: false
+    default: ""
   script-inputs:
     description: >-
       Your own actions that run an input as a script, so WG004 and WG008 check those inputs
@@ -88,6 +94,7 @@ runs:
         WG_IGNORE: ${{ inputs.ignore }}
         WG_SCRIPT_INPUTS: ${{ inputs.script-inputs }}
         WG_CONFIG: ${{ inputs.config }}
+        WG_BASELINE: ${{ inputs.baseline }}
       run: |
         set -f  # split the paths on whitespace, but don't expand * or ? in them
         args=(--format "$WG_FORMAT")
@@ -96,6 +103,7 @@ runs:
         if [ "$WG_CONFIG" = none ]; then args+=(--no-config)
         elif [ -n "$WG_CONFIG" ]; then args+=(--config "$WG_CONFIG"); fi
         if [ -n "$WG_IGNORE" ]; then args+=(--ignore "$WG_IGNORE"); fi
+        if [ -n "$WG_BASELINE" ]; then args+=(--baseline "$WG_BASELINE"); fi
         if [ -n "$WG_OUTPUT" ]; then args+=(--output "$WG_OUTPUT"); fi
         for spec in $WG_SCRIPT_INPUTS; do args+=(--script-input "$spec"); done
         # shellcheck disable=SC2206

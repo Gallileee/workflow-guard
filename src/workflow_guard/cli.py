@@ -16,6 +16,7 @@ from typing import TextIO
 
 from . import __version__
 from .annotations import to_annotations
+from .baseline import Baseline, BaselineError, Scope
 from .calls import link_local_calls
 from .config import Config, ConfigError, find_config, load_config
 from .fix import GitHubResolver, Resolver, fallback_gap, pin_actions
@@ -27,6 +28,7 @@ from .workflow import ACTION_FILES, Workflow, WorkflowError
 
 DEFAULT_DIR = Path(".github") / "workflows"
 LOCAL_ACTIONS_DIR = Path(".github") / "actions"
+DEFAULT_BASELINE = Path(".github") / "workflow-guard-baseline.json"
 
 
 def default_paths() -> list[Path]:
@@ -153,6 +155,18 @@ def build_parser() -> argparse.ArgumentParser:
         "WG008 then check those inputs like run:",
     )
     parser.add_argument(
+        "--baseline",
+        type=Path,
+        metavar="FILE",
+        help="findings accepted earlier: only new ones are reported (default: the config file's)",
+    )
+    parser.add_argument(
+        "--write-baseline",
+        action="store_true",
+        help="save what is found now as the baseline and exit with 0 (to --baseline, else the config "
+        f"file's, else {DEFAULT_BASELINE.as_posix()})",
+    )
+    parser.add_argument(
         "--config",
         type=Path,
         metavar="FILE",
@@ -207,6 +221,7 @@ def _apply(args: argparse.Namespace, config: Config) -> None:
     args.min_severity = args.min_severity or config.min_severity or Severity.LOW
     args.fail_on = args.fail_on or config.fail_on or Severity.LOW
     args.script_input = [*config.script_inputs, *args.script_input]
+    args.baseline = args.baseline or config.baseline
 
 
 def run(
@@ -230,6 +245,16 @@ def run(
         print(f"workflow-guard: {shown.as_posix()}: {e}", file=err)
         return 2
     _apply(args, config)
+    baseline = Baseline()
+    if args.write_baseline:
+        args.baseline = args.baseline or DEFAULT_BASELINE
+    if args.baseline is not None and (args.baseline.exists() or not args.write_baseline):
+        # Read before anything is checked (or fixed): a wrong name mustn't look like "all new".
+        try:
+            baseline = Baseline.load(args.baseline)
+        except BaselineError as e:
+            print(f"workflow-guard: {args.baseline.as_posix()}: {e}", file=err)
+            return 2
 
     fixer: Resolver | None = None
     if args.fix and "WG001" not in args.ignore:
@@ -265,8 +290,19 @@ def run(
     for wf in loaded:
         findings += [x for x in check(wf, args.ignore) if x.severity >= args.min_severity]
 
+    scope = Scope(files, args.ignore, args.min_severity)
+    if args.write_baseline:
+        return _write_baseline(args.baseline, baseline, findings, scope, bool(errors), err)
+    accepted: int | None = None
+    if args.baseline is not None:
+        found = len(findings)
+        findings, notes = baseline.new(findings, scope)
+        accepted = found - len(findings)
+        for note in notes:
+            print(f"workflow-guard: {note}", file=err)
+
     try:
-        _report(args, findings, errors, len(files), out, err)
+        _report(args, findings, errors, len(files), out, err, accepted)
     except OSError as e:
         print(f"workflow-guard: cannot write {args.output}: {e}", file=err)
         return 2
@@ -276,6 +312,22 @@ def run(
     return 1 if any(x.severity >= args.fail_on for x in findings) else 0
 
 
+def _write_baseline(
+    path: Path, old: Baseline, findings: list[Finding], scope: Scope, failed: bool, err: TextIO
+) -> int:
+    if failed:
+        print("workflow-guard: baseline not written: not every file could be checked", file=err)
+        return 2
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old.updated(path, findings, scope).save(path)
+    except OSError as e:
+        print(f"workflow-guard: cannot write {path.as_posix()}: {e}", file=err)
+        return 2
+    print(f"{len(findings)} finding(s) in {len(scope.files)} file(s) written to {path.as_posix()}", file=err)
+    return 0
+
+
 def _report(
     args: argparse.Namespace,
     findings: list[Finding],
@@ -283,9 +335,14 @@ def _report(
     file_count: int,
     out: TextIO,
     err: TextIO,
+    accepted: int | None = None,
 ) -> None:
+    """``accepted``: how many findings the baseline hides, None without one."""
     if args.format == "json":
-        report = json.dumps({"files": file_count, "findings": [x.to_dict() for x in findings]}, indent=2)
+        data: dict[str, object] = {"files": file_count, "findings": [x.to_dict() for x in findings]}
+        if accepted is not None:
+            data["baselined"] = accepted
+        report = json.dumps(data, indent=2)
     elif args.format == "sarif":
         report = json.dumps(to_sarif(findings, errors), indent=2)
     elif args.format == "github":
@@ -301,7 +358,8 @@ def _report(
     elif report:
         out.write(report + "\n")
     if args.format in ("text", "github") or args.output is not None:
-        print(f"{len(findings)} finding(s) in {file_count} file(s)", file=err)
+        hidden = f", {accepted} more in the baseline" if accepted is not None else ""
+        print(f"{len(findings)} finding(s) in {file_count} file(s){hidden}", file=err)
 
 
 def main() -> None:
