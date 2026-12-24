@@ -199,6 +199,19 @@ def test_a_cache_only_outside_the_release_run():
     assert len(wg011(job(cached, PUBLISH, on="{push: {branches: [main]}}"))) == 1
 
 
+def test_conditions_and_inputs_that_are_not_known_may_publish():
+    maybe = "- run: npm publish\n  if: inputs.release"
+    assert len(wg011(job(CACHE, maybe, on="workflow_dispatch"))) == 1
+    image = step("docker/build-push-action@v6", "push: ${{ inputs.push }}")
+    assert len(wg011(job(CACHE, image, on="workflow_dispatch"))) == 1
+
+
+def test_tags_and_branches_in_one_push_trigger():
+    tagged = "- run: npm publish\n  if: startsWith(github.ref, 'refs/tags/')"
+    assert len(wg011(job(CACHE, tagged, on="{push: {branches: [main], tags: ['v*']}}"))) == 1
+    assert wg011(job(CACHE, tagged, on="{push: {branches: [main]}}")) == []
+
+
 def test_a_publish_on_a_branch_with_another_name():
     on = "{push: {branches: [trunk]}}"
     publish = "- run: npm publish\n  if: github.ref == 'refs/heads/trunk'"
@@ -256,7 +269,11 @@ def test_a_local_action_that_restores_a_cache(tmp_path):
     flow = tmp_path / ".github" / "workflows" / "ci.yml"
     action.parent.mkdir(parents=True)
     flow.parent.mkdir(parents=True)
-    action.write_text("runs:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n")
+    action.write_text(
+        "runs:\n  using: composite\n  steps:\n"
+        "    - uses: ./.github/actions/setup\n"  # a loop, which GitHub rejects, mustn't hang here
+        "    - uses: actions/cache@v4\n"
+    )
     flow.write_text(job("- uses: ./.github/actions/setup", PUBLISH))
     files = [Workflow.load(action, str(action)), Workflow.load(flow, str(flow))]
     link_local_calls(files)
@@ -277,9 +294,28 @@ def test_outsiders_may_write_the_cache(on, mode):
     assert on in message and f"cache-mode: {mode}" in message
 
 
-def test_high_when_the_job_checks_out_their_code():
-    ((_, severity, _),) = wg011(job(PR_HEAD, on="pull_request_target", extra="cache-mode: write"))
+@pytest.mark.parametrize(
+    ("on", "checkout"),
+    [
+        ("pull_request_target", PR_HEAD),
+        ("workflow_run", step("actions/checkout@v6", "ref: ${{ github.event.workflow_run.head_sha }}")),
+        ("issue_comment", "- run: gh pr checkout ${{ github.event.issue.number }}"),
+    ],
+)
+def test_high_when_the_job_checks_out_their_code(on, checkout):
+    ((_, severity, _),) = wg011(job(checkout, on=on, extra="cache-mode: write"))
     assert severity == Severity.HIGH
+
+
+def test_a_run_that_only_follows_pushes(tmp_path):
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    (folder / "ci.yml").write_text("name: CI\n" + job(TESTS))
+    after = job(TESTS, on="{workflow_run: {workflows: [CI]}}", extra="cache-mode: write")
+    (folder / "after.yml").write_text(after)
+    files = [Workflow.load(folder / name, str(folder / name)) for name in ("ci.yml", "after.yml")]
+    link_local_calls(files)
+    assert [f for f in check(files[1]) if f.rule_id == "WG011"] == []
 
 
 def test_one_finding_for_the_workflows_cache_mode():

@@ -67,6 +67,19 @@ def test_more_of_the_same_shows_them_all():
     assert "has 2 WG006 findings with the same message and the baseline 1, so all are shown" in err
 
 
+def test_the_same_finding_twice_is_counted():
+    FLOW.write_text(OLD + "      - uses: actions/checkout@v4\n")
+    cli("--write-baseline")
+    assert [f["count"] for f in json.loads(BASELINE.read_text(encoding="utf-8"))["findings"]] == [2, 2]
+    assert cli("--baseline", str(BASELINE))[0] == 0
+
+
+def test_a_settings_file_outside_the_github_folder():
+    cli("--write-baseline", "--baseline", "ci/accepted.json")
+    Path("ci/wg.yml").write_text("baseline: accepted.json\n")
+    assert cli("--config", "ci/wg.yml")[0] == 0
+
+
 def test_a_finding_that_gets_worse_is_new():
     cli("--write-baseline")
     data = json.loads(BASELINE.read_text(encoding="utf-8"))
