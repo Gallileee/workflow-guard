@@ -1,5 +1,7 @@
 import io
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -118,3 +120,15 @@ def test_list_rules():
 def test_a_missing_path_is_an_error(tmp_path):
     code, _, err = call(str(tmp_path / "nope.yml"))
     assert code == 2 and "nope.yml: no such file or directory" in err
+
+
+def test_a_check_does_not_load_the_network_modules(tmp_path):
+    # Only --fix needs them, and they are a noticeable part of the start of a pre-commit run.
+    # A fresh interpreter, because this one has already loaded them for other tests.
+    (tmp_path / "ci.yml").write_text("on: push\njobs: {}\n", encoding="utf-8")
+    script = (
+        "import sys; from workflow_guard.cli import run; run(['--no-config', 'ci.yml']); "
+        "print(sorted({'urllib.request', 'http.client', 'ssl'} & set(sys.modules)))"
+    )
+    done = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True)
+    assert done.stdout.splitlines()[-1] == "[]", done.stderr
