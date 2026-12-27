@@ -14,14 +14,14 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from typing import TYPE_CHECKING, Protocol
 
 from yaml.nodes import ScalarNode
 
 from .workflow import Workflow
+
+if TYPE_CHECKING:
+    from urllib.error import HTTPError
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # owner/repo, an optional path (sub-action or reusable workflow), then @ref.
@@ -51,7 +51,7 @@ class GitHubResolver:
         token: str | None = None,
         api_url: str = "https://api.github.com",
         timeout: float = 10.0,
-        opener: Callable[..., object] = urlopen,
+        opener: Callable[..., object] | None = None,
     ) -> None:
         self._token = token
         self._api_url = api_url.rstrip("/")
@@ -66,6 +66,12 @@ class GitHubResolver:
         return self._cache[key]
 
     def _fetch(self, repo: str, ref: str) -> str:
+        # Imported here: urllib.request brings in http.client, ssl and email, which would slow the
+        # start of every run, and only --fix talks to the network.
+        from urllib.error import HTTPError, URLError
+        from urllib.parse import quote
+        from urllib.request import Request, urlopen
+
         url = f"{self._api_url}/repos/{repo}/commits/{quote(ref, safe='')}"
         headers = {
             "Accept": "application/vnd.github.sha",
@@ -75,7 +81,7 @@ class GitHubResolver:
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
         try:
-            with self._open(Request(url, headers=headers), timeout=self._timeout) as response:
+            with (self._open or urlopen)(Request(url, headers=headers), timeout=self._timeout) as response:
                 body = response.read(200).decode("utf-8", "replace").strip()
         except HTTPError as e:
             with e:  # an HTTPError holds the open response; close it (ResourceWarning otherwise)

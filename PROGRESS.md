@@ -1,5 +1,18 @@
 # Progress log
 
+## 2026-12-27: a faster start
+
+Done: `fix.py` imports `urllib.request` only when `--fix` asks GitHub for a commit. It loaded
+http.client, ssl and email in every run, and a check never uses them.
+
+Measured on this repository's own 3 files (Windows, Python 3.14, 15 alternating runs, median, twice): the
+whole run went from 410 and 452 ms to 364 and 388 ms; 198 loaded modules became 154. The corpus
+output (654 files) is byte for byte the same.
+
+Rejected for now: libyaml's parser (`CParser`), about 7 times faster (5.6 s to 0.8 s for the corpus) but
+in 31 of the 654 files a node's value, tag or position differs from the Python parser's. `--fix` cuts by
+those positions, so it needs its own check first.
+
 ## 2026-12-24: one bad file, and --explain
 
 Acceptance criteria: docs/plans/2026-12-24-one-bad-file-and-explain.md.
