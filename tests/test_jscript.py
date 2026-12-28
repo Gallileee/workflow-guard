@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from workflow_guard import jscript
 from workflow_guard.conditions import STRANGER, UNKNOWN, UNTRUSTED_ASSOCIATIONS
 from workflow_guard.expressions import find_expressions
 from workflow_guard.jscript import paste, run
@@ -1920,3 +1921,33 @@ def test_an_octokit_call_that_gives_no_promise(script):
 def test_an_octokit_call_that_gives_a_promise(call):
     r = result(f"const answer = {call}\nif (!answer.data) core.setFailed('no await')")
     assert r is not None and r.fails is True
+
+
+def test_paths_that_differ_only_in_what_is_shared_stay_apart():
+    """On one path ``b`` is ``a`` itself, on the other an equal object of its own: only the first
+    write is seen through ``a``. Comparing the values alone would drop one of the two."""
+    script = """
+    const a = { ok: true }
+    let b = a
+    if (Math.random() > 0.5) { b = { ok: true } }
+    b.ok = false
+    if (a.ok) { core.setFailed('no') }
+    """
+    assert result(script).fails is False
+    assert result(script.replace("a.ok) {", "!a.ok) {")).fails is False
+
+
+def test_names_that_are_the_same_on_every_path_are_not_compared(monkeypatch):
+    """Each ``if`` compares two paths: by the one name they differ in, not by all of them."""
+    looked = []
+    original = jscript._shape
+    monkeypatch.setattr(jscript, "_shape", lambda value, seen: (looked.append(1), original(value, seen))[1])
+
+    def work(names):
+        looked.clear()
+        lines = [f"const n{i} = {i}" for i in range(names)]
+        lines += [f"let x{i} = 0; if (Math.random() > 0.5) {{ x{i} = 1 }}" for i in range(4)]
+        assert result("\n".join([*lines, "core.setFailed('no')"])).fails
+        return len(looked)
+
+    assert work(60) == work(10)
