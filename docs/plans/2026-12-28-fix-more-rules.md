@@ -13,7 +13,10 @@ WG008 (143) and WG004 (67): the fix is mechanical, but easy to get wrong by hand
 ## Rules it keeps
 
 1. Same behaviour for values without special characters. Anything unsure is left alone, with the reason.
-2. A finding goes away only if the value can't become code any more: not in `eval`, `ssh`, `bash -c`, `sed`, ...
+2. A finding goes away only if nothing visible in the script can run the value: not in `eval`, `ssh`, `sed`, ...
+   A value that is kept (variable, file, function) moves only if the script runs no text it puts together.
+   (Following the value from variable to variable was tried first. An independent test found over 30 detours
+   it missed, so it was replaced by this rule.)
 3. New variables have names no tool reads (`SECRET_GH_TOKEN`, not `GH_TOKEN`: `gh auth login` refuses to run
    with that one set) and none the script or an outer `env:` uses.
 4. Every byte outside the edits stays. The result is parsed again and must equal the old file plus the edits.

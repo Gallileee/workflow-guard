@@ -51,11 +51,14 @@ class Place:
     option: bool = False
     """Right after an option that takes a value (``--token ${{ x }}``)."""
 
-    def refusal(self, one_text: bool, pattern: bool = False) -> str:
+    def refusal(self, one_text: bool, pattern: bool = False, several: bool = False) -> str:
         """Why it has to stay, or "". ``one_text``: the value is a title, a name or a secret, not
-        several arguments; ``pattern``: it may be one for file names."""
+        several arguments; ``pattern``: it may be one for file names; ``several``: something says
+        that it is meant as several arguments."""
         if self.reason:
             return self.reason
+        if self.bare and several:
+            return "without quotes it may be several arguments, or none"
         if self.bare and pattern:
             return "without quotes it may be a pattern for file names"
         if self.alone and not (one_text and self.option):
@@ -176,6 +179,11 @@ class _Shell:
                     else:
                         i += 1
             elif c in " \t\r":
+                end_word()
+                i += 1
+            elif c in "<>()&|" and command.name == "[[" and "]]" not in command.args():
+                end_word()  # operators of the test, not of the shell
+                current().text += c
                 end_word()
                 i += 1
             elif c == "\n":
@@ -326,6 +334,8 @@ class _Shell:
     def calculation(self, i: int, opens: str, closes: str, command: Command, word: Word | None) -> int:
         end = self.brackets(i, opens, closes, command, word, _CALCULATION)
         self.sums.append(self.text[i:end])
+        if word is not None:
+            word.text += "0"
         return end
 
     def backquotes(self, i: int, command: Command, word: Word | None) -> int:
@@ -438,10 +448,13 @@ def in_shell(script: str, exprs: Sequence[Expression]) -> list[Place]:
 _ENV = "process.env."
 _TOJSON = re.compile(r"\s*tojson\s*\(", re.IGNORECASE)
 _RUNS_JS = re.compile(
-    r"\beval\b|Function\b|\bvm\b|\bset(?:Timeout|Interval)\s*\(\s*[^\s(\w]|\b(?:require|import)\s*\([^)]*\$\{\{"
+    r"\beval\b|Function\b|\bvm\b|\bconstructor\b|\bset(?:Timeout|Interval)\s*\(\s*[^\s(\w]"
+    r"|\b(?:require|import)\s*\((?!\s*(['\"])[^'\"$]*\1\s*\))"
+    r"|\bexportVariable\s*\(\s*['\"](?:BASH_ENV|ENV|PATH|NODE_OPTIONS|LD_\w+|PYTHON\w+)"
 )
 _RUNS_SHELL = re.compile(
-    r"\bchild_process\b|\bexec\s*\.|\bexec(?:Sync|File|a|aCommand)?\s*\((?<!\.exec\()|\bspawn(?:Sync)?\b|getExecOutput|\bshell\b"
+    r"\bchild_process\b|\bexec\s*\.|\bexec(?:Sync|File|a|aCommand)?\s*\((?<!\.exec\()|\bspawn(?:Sync)?\b"
+    r"|getExecOutput|\bshell\s*:|\bshelljs\b|['\"]zx['\"]"
 )
 _WRITES = re.compile(r"\bwriteFile|\bappendFile|\bcreateWriteStream|\bfs\.write|\bcopyFile")
 _NAME = re.compile(r"[\w$]+")

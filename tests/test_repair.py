@@ -323,6 +323,11 @@ def test_a_checkout_without_inputs():
     assert fixed(CHECKOUT.rstrip("\n")) == CHECKOUT + "        with:\n          persist-credentials: false"
 
 
+def test_git_on_this_machine_only():
+    script = "sudo apt-get install -y git curl; git log -1; git -C x diff | cat; ls .git/hooks"
+    assert "persist-credentials: false" in fixed(CHECKOUT + f"      - run: {script}\n")
+
+
 def test_a_checkout_with_inputs():
     assert fixed("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n") == (
         "      - uses: actions/checkout@v4\n        with:\n"
@@ -352,6 +357,10 @@ def test_a_checkout_with_inputs():
         ),
         (CHECKOUT + "      - run: git -c 'a=b c' fetch\n", "a step runs 'git -c 'a=b c' fetch'"),
         (CHECKOUT + "      - run: git remote show origin\n", "a step runs 'git remote show origin'"),
+        (CHECKOUT + "      - run: /usr/bin/git fetch\n", "a step runs 'git fetch'"),
+        (CHECKOUT + "      - run: 'echo \"see #1\"; git fetch'\n", "a step runs 'git fetch'"),
+        (CHECKOUT + "      - run: echo fetch origin | xargs git\n", "a step runs 'git'"),
+        (CHECKOUT + "      - run: |\n          G='git -C sub'; $G fetch\n", "a step runs 'git -C sub''"),
         (CHECKOUT + "      - run: npx semantic-release\n", "a step runs 'semantic-release'"),
         (
             CHECKOUT + "      - uses: ./.github/actions/x\n",

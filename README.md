@@ -307,8 +307,9 @@ becomes `JSON.parse(process.env.X)`. A finding is left alone, and the reason pri
 
 - **the value could still run as code**: in `eval`, `ssh`, `bash -c`, `sed`, `make`, a calculation
   (`$((X + 1))` runs the command in `a[$(command)]`), text piped into a shell, or a file that isn't
-  plainly data. The value is followed through variables, pipes and `$(...)`; where that isn't possible
-  (a function, `read`, a loop), nothing in the script may run text that isn't fixed;
+  plainly data. A value that is only passed to a command, as in `curl -d "$X"`, is judged by that command.
+  One that is kept (in a variable, a file, a function's arguments, a loop) moves only if nothing in the
+  script runs text that isn't written there word for word;
 - **the script would change its meaning**: an input without quotes that may be several arguments
   (`npm test ${{ inputs.args }}`) or a pattern for file names, a `for` list, an array, a pattern after `=~`, a heredoc with a
   quoted delimiter, `$((...))`, backquotes;

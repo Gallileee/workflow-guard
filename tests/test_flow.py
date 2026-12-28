@@ -86,6 +86,40 @@ RUNNERS = [
     'gh api x --jq ".a == \\"T\\""',
     'yq -i ".tag = \\"T\\"" values.yaml',
 ]
+DETOURS = [
+    'echo "T" > cmds.txt\ncat cmds.txt | bash',
+    'echo "T" > n.txt\nN=$(cat n.txt)\necho $((N+1))',
+    'echo "T" > run.txt\nmv run.txt run.sh\nbash run.sh',
+    'echo "X=T" >> "$GITHUB_ENV"\nsource "$GITHUB_ENV"',
+    'add() { echo "$1=$2" >> vars.env; }\nadd X "T"\nsource vars.env',
+    'while read -r l; do echo "$l" >> vars.env; done <<< "T"\nsource vars.env',
+    '[[ "T" =~ ^/x\\ (.*)$ ]]\nN="${BASH_REMATCH[1]}"\necho $((N+1))',
+    '[[ "T" =~ ^/x\\ (.*)$ ]]\neval "${BASH_REMATCH[1]}"',
+    'while IFS=\'=\' read -r k v; do declare "$k=$v"; done <<< "T"',
+    'while read -r k; do printf -v "$k" x; done <<< "T"',
+    'cut() { echo "${1:0:$2}"; }\ncut abc "T"',
+    'read -r n <<< "T"\necho "${S:0:n}"',
+    'read -r i <<< "T"\necho "${A[i]}"',
+    'f() { S[$1]=1; }\nf "T"',
+    'f() { [[ -v "$1" ]]; }\nf "T"',
+    'export APP_X="T"\nenv | grep ^APP_ > app.env\nsource app.env',
+    'export X="T"\nenvsubst < t.txt > run.sh\nbash run.sh',
+    'N="T"\nA[N]=1',
+    'N="T"\n[[ N -gt 3 ]]',
+    'declare -n r="T"',
+    'P="T"\neval "${!P}"',
+    'echo "T"\neval "$_"',
+    'exec > run.sh\necho "T"\nX="T"',
+    'echo "T" | dd of=run.sh',
+    'echo "T" > p.txt\nsed -f p.txt f',
+    'X="T"\nprintenv X | bash',
+    'X="T" python3 -c \'import os; os.system(os.environ["X"])\'',
+    'timeout 5 $SHELL -c "echo T"',
+    'echo "RUN echo T" | docker build -f - .',
+    'npx concurrently "echo T"',
+    'echo "{\\"scripts\\": {\\"a\\": \\"T\\"}}" > package.json',
+    'V1="T"\nV2="$V1 a"\nV3="$V2 b"\nbash -c "$V3"',
+]
 FILES = [
     "tee run.sh <<EOF\necho T\nEOF",
     "cat <<EOF | tee run.sh\necho T\nEOF",
@@ -106,7 +140,7 @@ FILES = [
 ]
 
 
-@pytest.mark.parametrize("script", CALCULATIONS + RUNNERS + FILES)
+@pytest.mark.parametrize("script", CALCULATIONS + RUNNERS + DETOURS + FILES)
 def test_the_value_stays_where_it_is_seen(script):
     assert all(reasons(script.replace("T", T)))
 
@@ -134,6 +168,13 @@ def test_the_value_stays_where_it_is_seen(script):
         'kubectl set image deploy/a a="T"',
         'python scripts/build.py --version "T"',
         '[ "T" -gt 3 ] && echo',
+        'V="T"\ni=0\nwhile [ $i -lt 3 ]; do i=$((i + 1)); echo "$V"; done',
+        'V="T"\necho "${V:0:7}" "${V:-x}" "${#V}"',
+        'V="T"\nif [[ $# -gt 1 && ${#V} -gt 5 ]]; then echo; fi',
+        'git -c user.name=x -c user.email=y commit -m "T"',
+        '[[ "T" == *fix* || "T" =~ ^h ]] && echo',
+        'find . -name "T" -print',
+        'echo "T" > notes.md\ngh release create v1 -F notes.md',
         'if [[ "T" == "a" ]]; then echo; fi',
         'node build.js "T" | tee out.log',
     ],

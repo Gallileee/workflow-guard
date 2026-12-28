@@ -190,7 +190,9 @@ def _move_to_env(text: str, wf: Workflow, pastes: list[Paste], kept: list[Note])
         start = paste.expr.start
         if start not in done:
             try:
-                if why := places[start].refusal(_one_text(paste), _is_pattern(wf, paste)):
+                if why := places[start].refusal(
+                    _one_text(paste), _is_pattern(wf, paste), _is_several(wf, paste)
+                ):
                     raise _Kept(why)
                 name, value = _variable(wf, paste, env)
             except _Kept as e:
@@ -289,7 +291,7 @@ def _labels(job: Node | None, node: Node | None) -> list[str]:
     return [value] if value else []
 
 
-_ARGUMENTS = re.compile(r"ARGS?\b|ARGUMENT|OPT|FLAG|PARAM|EXTRA|CMD|COMMAND|LIST|S$", re.IGNORECASE)
+_ARGUMENTS = re.compile(r"ARGS?\b|ARGUMENT|OPT|FLAG|PARAM|EXTRA|CMD|COMMAND|LIST", re.IGNORECASE)
 
 
 def _one_text(paste: Paste) -> bool:
@@ -299,6 +301,13 @@ def _one_text(paste: Paste) -> bool:
     if not re.fullmatch(r"\s*[\w.-]+\s*", paste.expr.inner) or first not in ("github", "secrets"):
         return False
     return rest[:2] != ["event", "inputs"] and not (first == "secrets" and _ARGUMENTS.search(rest[-1]))
+
+
+def _is_several(wf: Workflow, paste: Paste) -> bool:
+    path = paste.path.segments
+    return path[0] == "inputs" and (
+        _ARGUMENTS.search(path[-1]) is not None or any(" " in d.strip() for d in _defaults(wf, path))
+    )
 
 
 def _is_pattern(wf: Workflow, paste: Paste) -> bool:
@@ -489,7 +498,8 @@ def _indent(step: Step) -> int:
 
 # --- WG006: persist-credentials: false ------------------------------------------------------------------
 
-_GIT = re.compile(r"(?<![\w./-])git(?![\w/-]|\.\w)(?P<rest>[^\n;|&)]*)")
+_GIT = re.compile(r"(?m)^(?P<line>.*?)(?:(?<=bin/)|(?<![\w./-]))git(?![\w/-]|\.\w)(?P<rest>[^\n;|&)]*)")
+_INSTALLS = re.compile(r"\b(?:install|apk|add|brew|choco|yum|dnf|pacman)\b")
 _GIT_OPTIONS = re.compile(r"\s+(?:-[Cc]\s+(?:\"[^\"]*\"|'[^']*'|\S+)|--?[\w-]+(?:=\S+)?)")
 _GIT_LOCAL = {
     *("add", "am", "apply", "archive", "blame", "branch", "cat-file", "check-ignore", "checkout", "clean"),
@@ -563,14 +573,22 @@ def _check_token_unused(wf: Workflow, step: Step) -> None:
 def _git_with_remote(script: str) -> str:
     """The command in a script that may use the remote ("" if there is none)."""
     script = re.sub(r"\\\r?\n\s*", " ", script)
-    script = re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", script)
-    for match in _GIT.finditer(script):
+    script = re.sub(r"(?m)^\s*#.*$", "", script)
+    script = re.sub(r"(?<![\w./-])git(?![\w/-]|\.\w)", "\ngit", script)  # each on a line of its own
+    before = ""
+    for line in script.split("\n"):
+        match = _GIT.match(line)
+        if match is None:
+            before = line
+            continue
         rest = match["rest"]
+        if _INSTALLS.search(before) or (not rest.strip(" \"'") and "xargs" not in before):
+            continue  # a package's name, or only a word
         while option := _GIT_OPTIONS.match(rest):
             rest = rest[option.end() :]
         name = (re.match(r"\s+([a-z][\w-]*)", rest) or [""] * 2)[1]
-        if name not in _GIT_LOCAL and rest.strip(" \"'"):
-            return " ".join(match[0].split())
+        if name not in _GIT_LOCAL:
+            return " ".join(f"git{match['rest']}".split())
     match = _PUSHES.search(script)
     return " ".join(match[0].split()) if match else ""
 

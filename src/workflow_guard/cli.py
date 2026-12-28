@@ -268,7 +268,7 @@ def _fix(
     return {path: text for path, text in new.items() if text != old[path]}
 
 
-def _diff(files: dict[Path, str], out: TextIO) -> None:
+def _diff(files: dict[Path, str], out: TextIO, terminal: bool) -> None:
     """In the form ``git apply`` takes: the lines as they are, with their own line breaks."""
     for path, new in files.items():
         with open(path, encoding="utf-8", newline="") as fh:
@@ -280,9 +280,9 @@ def _diff(files: dict[Path, str], out: TextIO) -> None:
             text, end = (
                 (line[:-1], "\n") if line.endswith("\n") else (line, "\n\\ No newline at end of file\n")
             )
-            # Characters that could hide something in a terminal are escaped; a tab and the \r of \r\n can't.
-            text, end = (text[:-1], "\r" + end) if text.endswith("\r") else (text, end)
-            out.write("\t".join(one_line(part) for part in text.split("\t")) + end)
+            if terminal:  # there, some characters could hide a part of the line
+                text = "\t".join(one_line(part) for part in text.rstrip("\r").split("\t"))
+            out.write(text + end)
 
 
 def _link(args: argparse.Namespace, workflows: list[Workflow]) -> None:
@@ -385,7 +385,7 @@ def run(
         if args.diff:
             if out_is_console := getattr(stdout, "reconfigure", None):
                 out_is_console(encoding="utf-8", newline="\n")  # a patch: no \r\n for \n on Windows
-            _diff(fixed, out)
+            _diff(fixed, out, stdout.isatty())
             return 2 if errors else 1 if fixed else 0
         for path, text in fixed.items():
             try:
