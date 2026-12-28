@@ -291,7 +291,11 @@ def _several(paste: Paste) -> bool:
 
 # Names a tool or the runner may read: a new variable must not be called like that by chance.
 _PREFIX = {"inputs": "INPUT", "secrets": "SECRET", "steps": "STEP", "needs": "JOB", "matrix": "MATRIX"}
-_SETS = r"(?<![\w$]){0}(?:\[[^]]*\])?\+?=|\b(?:read|unset|local|declare|mapfile|readarray|for|printf\s+-v)\b[^\n;|&]*\b{0}\b"
+_SETS = (
+    r"(?<![\w$]){0}(?:\[[^]]*\])?\+?="
+    r"|\b(?:read|unset|local|declare|mapfile|readarray|for|printf\s+-v)\b[^\n;|&]*\b{0}\b"
+)
+"""A script that gives the variable ``{0}`` another value."""
 
 
 def _variable(wf: Workflow, paste: Paste, env: dict[str, str]) -> tuple[str, str]:

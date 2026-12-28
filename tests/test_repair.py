@@ -383,6 +383,14 @@ def test_callers_in_other_files_are_known_to_the_fix(tmp_path, monkeypatch):
     assert (flows / "called.yml").read_text(encoding="utf-8") == called
 
 
+def test_the_example_in_the_readme():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    block = readme.split("### Repairing findings")[1].split("```diff\n")[1].split("```")[0].splitlines()
+    before = "".join(line[1:] + "\n" for line in block if line[0] != "+")
+    after = "".join(line[1:] + "\n" for line in block if line[0] != "-")
+    assert fixed(before) == after
+
+
 # --- against bash and Node ---
 
 

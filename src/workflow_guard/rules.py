@@ -2047,7 +2047,7 @@ RULES: tuple[Rule, ...] = (
             "script instead. In a composite action or reusable workflow the same goes for "
             "${{ inputs.* }}: the calling workflow may pass untrusted text. Actions that run an "
             "input as a script (appleboy/ssh-action's script, azure/cli's inlineScript, ...) are "
-            "checked too."
+            "checked too. workflow-guard --fix moves the values where that is safe."
         ),
     ),
     Rule(
@@ -2070,7 +2070,8 @@ RULES: tuple[Rule, ...] = (
         severity="low",
         help=(
             "actions/checkout stores the token in .git/config, where every later step (and anything "
-            "it downloads) can read it. Set persist-credentials: false unless a step pushes."
+            "it downloads) can read it. Set persist-credentials: false unless a step pushes. workflow-"
+            "guard --fix does this where the token can't be needed."
         ),
     ),
     Rule(
@@ -2094,7 +2095,8 @@ RULES: tuple[Rule, ...] = (
         severity="medium; high for toJSON(secrets)",
         help=(
             "${{ secrets.X }} inside run: becomes part of the script text, where quotes break it and "
-            'logs or process listings can show it; pass it through env: and use "$X". '
+            'logs or process listings can show it; pass it through env: and use "$X" (workflow-guard '
+            "--fix does this). "
             "toJSON(secrets) and 'secrets: inherit' to a reusable workflow in another repository "
             "hand out every secret at once; pass only the ones needed."
         ),
