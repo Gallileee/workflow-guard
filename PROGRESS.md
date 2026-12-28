@@ -1,5 +1,33 @@
 # Progress log
 
+## 2026-12-28: `--fix` repairs scripts and checkouts
+
+Why: on the corpus `--fix` could repair WG001 only. The next most common findings, WG006 (644), WG008 (143) and
+WG004 (67), have a mechanical fix that is easy to get wrong by hand.
+
+Acceptance criteria: docs/plans/2026-12-28-fix-more-rules.md.
+
+Done:
+- `quoting.py`: where an expression stands in a bash script or a github-script, and how a variable goes there.
+- `flow.py`: whether the value can still run as code from a variable.
+- `repair.py`: names, edits in the YAML text, WG006; the result is parsed again and compared with the plan.
+- `--diff`; `--ignore` can be repeated. `scripts/differential_fix.py`: scripts before and after, really run.
+
+Measured on the corpus (654 files): of the WG008 findings in scripts 122 of 133 are fixed, of WG004 31 of 67, of
+WG006 148 of 644. The other WG006 are mostly jobs without `permissions:` (197) or with `contents: write` (135).
+`bash -n` accepts every changed script, a second run changes nothing, and the findings without `--fix` are the
+same as v0.50.0's. Every distinct changed line was read.
+
+What the independent tests changed: the first version refused a list of commands (`eval`, `ssh`, ...) and lost
+the value on any detour. The second followed it through variables and pipes; over 30 detours still got
+through (a file read back, `BASH_REMATCH`, `env`, a function that appends to a file). Now a value that is
+kept anywhere moves only if the script runs no text it puts together. That costs 10 fixes in the corpus.
+
+Next steps:
+1. PowerShell steps (`$env:NAME`), which are left alone now.
+2. WG002: suggest the `permissions:` a job needs, which would also allow more WG006 fixes.
+3. WG011: publishes inside local actions and reusable workflows.
+
 ## 2026-12-28: large files and the parser
 
 Profile of the corpus (654 files): 41% of the time is `jscript.py`, in 5 of the 589 repositories; 34% PyYAML's
