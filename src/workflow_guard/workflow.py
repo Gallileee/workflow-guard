@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
+from .compose import compose
+
 if TYPE_CHECKING:
     from .project import Project
     from .taint import Taint
@@ -174,9 +176,10 @@ class Workflow:
         return cls.parse(text, display_path or str(path))
 
     @classmethod
-    def parse(cls, text: str, path: str = "<string>") -> Workflow:
+    def parse(cls, text: str, path: str = "<string>", exact_marks: bool = False) -> Workflow:
+        """``exact_marks``: for a caller that cuts the text at the nodes' marks (see ``compose``)."""
         try:
-            root = yaml.compose(text, Loader=yaml.SafeLoader)
+            root = compose(text, exact_marks)
             _check_aliases(root)
         except yaml.YAMLError as e:
             raise WorkflowError(f"not valid YAML: {e}") from e
