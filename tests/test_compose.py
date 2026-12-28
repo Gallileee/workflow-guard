@@ -36,7 +36,7 @@ def shown(node, seen=None):
 def outcome(parse, text):
     try:
         return shown(parse(text))
-    except (yaml.YAMLError, ValueError, RecursionError) as e:
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as e:
         return type(e).__name__, str(e)
 
 
