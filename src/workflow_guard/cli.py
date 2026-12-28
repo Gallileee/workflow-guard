@@ -7,10 +7,11 @@ the arguments were wrong.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TextIO
@@ -24,6 +25,7 @@ from .console import Console, clean, one_line
 from .explain import explain, rule_id, rule_list
 from .fix import GitHubResolver, Resolver, fallback_gap, pin_actions
 from .model import Finding, Severity
+from .repair import repair
 from .rules import RULE_IDS, check
 from .sarif import to_sarif
 from .scripts import merge_script_inputs, parse_script_input
@@ -144,8 +146,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fix",
         action="store_true",
-        help="pin actions to the commit SHA of their tag (WG001), via the GitHub API; "
-        "uses GITHUB_TOKEN or GH_TOKEN if set. Rewrites the files in place",
+        help="repair what can be repaired safely, in place: pin actions to the commit SHA of their tag "
+        "(WG001, via the GitHub API; uses GITHUB_TOKEN or GH_TOKEN if set), move ${{ }} from scripts "
+        "to env: (WG004, WG008), set persist-credentials: false (WG006). --ignore leaves rules out",
+    )
+    parser.add_argument(
+        "--diff",
+        action="store_true",
+        help="print what --fix would change, write nothing, and exit with 1 if there is something",
     )
     parser.add_argument(
         "--comment-spaces",
@@ -198,29 +206,75 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load(path: Path, fix: Resolver | None, err: TextIO, gap: str | None = None) -> Workflow:
-    """Read one workflow; with a resolver, pin its actions first and save the file."""
-    display = path.as_posix()
-    if fix is None:
-        return Workflow.load(path, display)
-    try:
-        # newline="" keeps \r\n as it is, so only the pinned lines change on Windows checkouts too.
-        with open(path, encoding="utf-8", newline="") as fh:
-            text = fh.read()
-    except (OSError, UnicodeDecodeError) as e:
-        raise WorkflowError(f"cannot read: {e}") from e
-    result = pin_actions(text, fix, display, gap, fallback_gap(path))
-    for pin in result.pinned:
-        print(f"{display}:{pin.line}: pinned {pin.old} -> {pin.new}", file=err)
-    for line, uses, reason in result.failed:
-        print(f"{display}:{line}: could not pin {uses}: {reason}", file=err)
-    if result.text != text:
+def _fix(
+    args: argparse.Namespace,
+    files: list[Path],
+    resolver: Resolver | None,
+    err: TextIO,
+    failed: Callable[[str, str], None],
+) -> dict[Path, str]:
+    """The files ``--fix`` changes, with their new text."""
+    if resolver is None and "WG001" not in args.ignore:
+        resolver = GitHubResolver(token=_token())
+    gap = " " * args.comment_spaces if args.comment_spaces else None
+    old: dict[Path, str] = {}
+    new: dict[Path, str] = {}
+    parsed: dict[Path, Workflow] = {}
+    for path in files:
+        display = path.as_posix()
         try:
-            with open(path, "w", encoding="utf-8", newline="") as fh:
-                fh.write(result.text)
-        except OSError as e:
-            raise WorkflowError(f"cannot write: {e}") from e
-    return Workflow.parse(result.text, display)
+            # newline="" keeps \r\n as it is, so only the fixed lines change on Windows checkouts too.
+            with open(path, encoding="utf-8", newline="") as fh:
+                text = fh.read()
+            fixed = text
+            if "WG001" not in args.ignore:
+                result = pin_actions(text, resolver, display, gap, fallback_gap(path))
+                for pin in result.pinned:
+                    print(f"{display}:{pin.line}: pinned {pin.old} -> {pin.new}", file=err)
+                for line, uses, reason in result.failed:
+                    print(f"{display}:{line}: could not pin {uses}: {reason}", file=err)
+                fixed = result.text
+            parsed[path] = Workflow.parse(fixed, display, exact_marks=True)
+        except (OSError, UnicodeDecodeError, WorkflowError) as e:
+            if args.diff:  # without it, the check that follows says so
+                why = str(e) if isinstance(e, WorkflowError) else f"cannot read: {e}"
+                failed(display, why)
+            continue
+        except Exception as e:
+            failed(display, _crash(e))
+            continue
+        old[path], new[path] = text, fixed
+    _link(args, list(parsed.values()))
+    for path, wf in parsed.items():
+        try:
+            repaired = repair(new[path], wf, args.ignore)
+        except Exception as e:
+            failed(wf.path, _crash(e))
+            continue
+        for note in repaired.fixed:
+            print(f"{wf.path}:{note.line}: {note.rule_id} fixed: {note.text}", file=err)
+        for note in repaired.kept:
+            print(f"{wf.path}:{note.line}: {note.rule_id} not fixed: {note.text}", file=err)
+        new[path] = repaired.text
+    return {path: text for path, text in new.items() if text != old[path]}
+
+
+def _diff(files: dict[Path, str], out: TextIO) -> None:
+    for path, new in files.items():
+        with open(path, encoding="utf-8", newline="") as fh:
+            old = fh.read()
+        name = path.as_posix()
+        lines = [text.replace("\r\n", "\n").splitlines() for text in (old, new)]
+        for line in difflib.unified_diff(*lines, f"a/{name}", f"b/{name}", lineterm=""):
+            out.write(one_line(line) + "\n")
+
+
+def _link(args: argparse.Namespace, workflows: list[Workflow]) -> None:
+    script_inputs = merge_script_inputs(args.script_input)
+    for wf in workflows:
+        wf.script_inputs = script_inputs
+    # All files first: a reusable workflow's inputs depend on what its callers pass in.
+    link_local_calls(workflows)
 
 
 def _crash(e: Exception) -> str:
@@ -291,10 +345,6 @@ def run(
             print(f"workflow-guard: {args.baseline.as_posix()}: {e}", file=err)
             return 2
 
-    fixer: Resolver | None = None
-    if args.fix and "WG001" not in args.ignore:
-        fixer = resolver or GitHubResolver(token=_token())
-
     paths = args.paths or default_paths()
     missing = [p for p in paths if not p.exists()]
     if missing and args.paths:
@@ -307,7 +357,6 @@ def run(
         print(f"workflow-guard: no workflow files found in {shown}", file=err)
         return 2
 
-    gap = " " * args.comment_spaces if args.comment_spaces else None
     errors: list[tuple[str, str]] = []
     loaded: list[Workflow] = []
 
@@ -315,20 +364,28 @@ def run(
         print(f"{path}: error: {why}", file=err)
         errors.append((path, why))
 
+    if args.fix or args.diff:
+        fixed = _fix(args, files, resolver, err, failed)
+        if args.diff:
+            _diff(fixed, out)
+            return 2 if errors else 1 if fixed else 0
+        for path, text in fixed.items():
+            try:
+                with open(path, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(text)
+            except OSError as e:
+                failed(path.as_posix(), f"cannot write: {e}")
+
     # Whatever is wrong with one file (it may come from a stranger's pull request), the others
     # are still checked, and the exit code says that not all were.
     for f in files:
         try:
-            loaded.append(_load(f, fixer, err, gap))
+            loaded.append(Workflow.load(f, f.as_posix()))
         except WorkflowError as e:
             failed(f.as_posix(), str(e))
         except Exception as e:
             failed(f.as_posix(), _crash(e))
-    script_inputs = merge_script_inputs(args.script_input)
-    for wf in loaded:
-        wf.script_inputs = script_inputs
-    # All files first: a reusable workflow's inputs depend on what its callers pass in.
-    link_local_calls(loaded)
+    _link(args, loaded)
     findings: list[Finding] = []
     for wf in loaded:
         try:
