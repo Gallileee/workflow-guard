@@ -305,18 +305,20 @@ The quotes depend on where the value stands: plain, in `"..."`, in `'...'`, in a
 `$(...)`. In `actions/github-script`, `'${{ x }}'` becomes `process.env.X` and `${{ toJSON(x) }}`
 becomes `JSON.parse(process.env.X)`. A finding is left alone, and the reason printed, when
 
-- **the value would still run as code**: in `eval`, `ssh`, `bash -c`, `python -c`, a `sed` or `awk`
-  program, text piped into a shell, or a script that is written to a file;
+- **the value could still run as code**: in `eval`, `ssh`, `bash -c`, `sed`, `make`, a calculation
+  (`$((X + 1))` runs the command in `a[$(command)]`), text piped into a shell, or a file that isn't
+  plainly data. The value is followed through variables, pipes and `$(...)`; where that isn't possible
+  (a function, `read`, a loop), nothing in the script may run text that isn't fixed;
 - **the script would change its meaning**: an input without quotes that may be several arguments
-  (`npm test ${{ inputs.args }}`), a `for` list, an array, a pattern after `=~`, a heredoc with a
+  (`npm test ${{ inputs.args }}`) or a pattern for file names, a `for` list, an array, a pattern after `=~`, a heredoc with a
   quoted delimiter, `$((...))`, backquotes;
 - **the shell isn't known to be bash or sh**: PowerShell steps, and runners that may be Windows;
 - **the checkout's token may be needed** (WG006): `permissions:` missing or with `contents: write`, a
   `token:`, `submodules:` or `sparse-checkout:` input, a step with `git push`, `git fetch` or the like,
-  or an action known to push.
+  a local action, or one known to push.
 
 A new variable gets a name that tools don't read. It is `SECRET_GH_TOKEN` rather than `GH_TOKEN`, because
-`gh auth login` refuses to run when that one is set, and `INPUT_PATH` rather than `PATH`. Everything else
+`gh auth login` refuses to run when that one is set, and `IN_PATH` rather than `PATH`. Everything else
 in the file stays as it was, and the result is parsed again: it has to be the old workflow plus exactly
 these changes, or nothing is written.
 
@@ -684,6 +686,7 @@ src/workflow_guard/
   fix.py       --fix for WG001: GitHubResolver (API lookups), pin_actions (text edits), comment style
   repair.py    --fix for WG004, WG006, WG008: names, edits in the YAML text, checking the result
   quoting.py   where a ${{ }} stands in a bash script or a github-script, and how a variable goes there
+  flow.py      whether a value in a bash variable can still run as code
   sarif.py     --format sarif: rules, results, fingerprints, notifications
   annotations.py --format github: workflow commands, with GitHub's escaping
   explain.py   --explain: the examples, and the README's rule table

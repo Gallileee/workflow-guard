@@ -1,11 +1,14 @@
 """--fix for WG004, WG008 and WG006: the edits in the file, and what is left alone."""
 
 import io
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+import workflow_guard
 from workflow_guard.cli import run
 from workflow_guard.repair import repair
 from workflow_guard.rules import check
@@ -215,6 +218,11 @@ def test_part_of_a_script_can_be_fixed():
         ("windows-latest", False),
         ("self-hosted", False),
         ("${{ inputs.runner }}", False),
+        ("${{ inputs.os || 'ubuntu-latest' }}", False),
+        (
+            "${{ matrix.os }}\n    strategy: {matrix: {os: [ubuntu-latest], include: '${{ fromJSON(1) }}'}}",
+            False,
+        ),
         ("${{ matrix.os }}\n    strategy: {matrix: {os: [ubuntu-latest, windows-latest]}}", False),
         (
             "${{ matrix.os }}\n    strategy: {matrix: {os: [ubuntu-latest], include: [{os: windows-11}]}}",
@@ -231,17 +239,17 @@ def test_a_composite_action():
     head = "name: x\ninputs:\n  path: {default: a}\n  dir: {default: '~/x'}\n"
     head += "runs:\n  using: composite\n  steps:\n"
     text = head + (
-        "    - run: cd ${{ inputs.path }} && make ${{ inputs.path }}\n      shell: bash\n"
+        "    - run: cd ${{ inputs.path }} && npm test ${{ inputs.path }}\n      shell: bash\n"
         "    - run: cd ${{ inputs.dir }}\n      shell: bash\n"
     )
     result = fix(text)
     assert result.text == head + (
-        "    - env:\n        INPUT_PATH: ${{ inputs.path }}\n"
-        '      run: cd "$INPUT_PATH" && make ${{ inputs.path }}\n      shell: bash\n'
+        "    - env:\n        IN_PATH: ${{ inputs.path }}\n"
+        '      run: cd "$IN_PATH" && npm test ${{ inputs.path }}\n      shell: bash\n'
         "    - run: cd ${{ inputs.dir }}\n      shell: bash\n"
     )
     assert [n.text.split(": ", 1)[1] for n in result.kept] == [
-        "without quotes it may be several arguments",
+        "without quotes it may be several arguments, or none",
         "the input's default is written for the shell",
     ]
 
@@ -260,6 +268,47 @@ def test_steps_shared_through_an_alias():
         f"      - run: echo a\n        env: &e\n          A: b\n      - run: echo {TITLE}\n        env: *e\n"
     )
     assert kept(env) == "it is shared with another step (a YAML alias)"
+
+
+def test_a_script_shared_through_an_alias_is_not_changed_for_one_of_its_steps():
+    text = HEAD + f"      - run: &s |\n          echo {TITLE}\n      - run: *s\n"
+    result = fix(text)
+    assert result.text == text and {n.text.split(": ", 1)[1] for n in result.kept} == {
+        "it is shared with another step (a YAML alias)"
+    }
+
+
+def test_a_name_a_shell_cannot_read_is_not_used():
+    steps = f"      - run: echo {TITLE}\n        env:\n          MY-TITLE: {TITLE}\n"
+    assert 'echo "$ISSUE_TITLE"' in fixed(steps)
+
+
+def test_a_name_an_earlier_step_sets_is_not_hidden():
+    steps = f"      - run: echo ISSUE_TITLE=a >> $GITHUB_ENV\n      - run: echo {TITLE} $ISSUE_TITLE\n"
+    assert 'echo "$ISSUE_TITLE_2" $ISSUE_TITLE' in fixed(steps)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker build ${{ github.head_ref && format('--tag {0} --push', github.head_ref) || '' }} .",
+        "mvn deploy -P ${{ secrets.MVN_ARGS }}",
+        "git diff --name-only ${{ github.head_ref }}",
+    ],
+)
+def test_what_may_be_several_arguments_or_none(command):
+    assert kept(f"      - run: {command}\n") == "without quotes it may be several arguments, or none"
+
+
+def test_an_input_that_may_be_a_pattern_for_files():
+    head = (
+        "on:\n  workflow_call:\n    inputs:\n      what: {default: '*.txt', type: string}\n"
+        "permissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+    )
+    assert kept("      - run: ls dist/${{ inputs.what }}\n", head) == (
+        "without quotes it may be a pattern for file names"
+    )
+    assert "$IN_WHAT" in fixed('      - run: ls "dist/${{ inputs.what }}"\n', head)
 
 
 # --- WG006 ---
@@ -291,11 +340,22 @@ def test_a_checkout_with_inputs():
             CHECKOUT + "      - run: |\n          make\n          git  -C x push\n",
             "a step runs 'git -C x push'",
         ),
-        (CHECKOUT + "      - run: git fetch origin main\n", "a step runs 'git fetch'"),
+        (CHECKOUT + "      - run: git fetch origin main\n", "a step runs 'git fetch origin main'"),
         (CHECKOUT + "      - run: gh pr checkout 1\n", "a step runs 'gh pr checkout'"),
         (
             CHECKOUT + f"      - uses: peter-evans/create-pull-request@{'a' * 40}\n",
             "peter-evans/create-pull-request may need it",
+        ),
+        (
+            CHECKOUT + "      - run: |\n          git \\\n            fetch origin\n",
+            "a step runs 'git fetch origin'",
+        ),
+        (CHECKOUT + "      - run: git -c 'a=b c' fetch\n", "a step runs 'git -c 'a=b c' fetch'"),
+        (CHECKOUT + "      - run: git remote show origin\n", "a step runs 'git remote show origin'"),
+        (CHECKOUT + "      - run: npx semantic-release\n", "a step runs 'semantic-release'"),
+        (
+            CHECKOUT + "      - uses: ./.github/actions/x\n",
+            "what ./.github/actions/x does with git isn't checked",
         ),
         ("      - uses: actions/checkout@v4\n        with: {token: x}\n", "'token:' may need it"),
         (
@@ -365,6 +425,37 @@ def test_diff_writes_nothing(tmp_path, monkeypatch):
     Path("b.yml").write_text("a: [", encoding="utf-8")
     code, _, err = cli("--diff", "--ignore", "WG001", "a.yml", "b.yml")
     assert code == 2 and "b.yml: error: not valid YAML" in err
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+@pytest.mark.parametrize("last", ["\n", ""])
+def test_git_applies_the_diff(tmp_path, ending, last):
+    step = f"      - run: |\n          cat <<-EOF\n          \tžluť 🎉 {TITLE}\n          \tEOF\n"
+    step += "      - uses: actions/checkout@v4"
+    before = (HEAD + step + last).replace("\n", ending).encode()
+    (tmp_path / "a.yml").write_bytes(before)
+    env = {**os.environ, "PYTHONPATH": str(Path(workflow_guard.__file__).parents[1])}
+    argv = [sys.executable, "-m", "workflow_guard", "--no-config", "--ignore", "WG001", "a.yml"]
+
+    def call(option):
+        return subprocess.run([*argv, option], cwd=tmp_path, env=env, capture_output=True)
+
+    patch = call("--diff")
+    assert patch.returncode == 1 and (tmp_path / "a.yml").read_bytes() == before
+    git = ["git", "-c", "core.autocrlf=false", "-c", "core.whitespace=cr-at-eol", "apply", "-"]
+    subprocess.run(git, cwd=tmp_path, input=patch.stdout, check=True)
+    applied = (tmp_path / "a.yml").read_bytes()
+    (tmp_path / "a.yml").write_bytes(before)
+    call("--fix")
+    assert (tmp_path / "a.yml").read_bytes() == applied != before
+
+
+def test_ignore_can_be_repeated(tmp_path):
+    file = tmp_path / "a.yml"
+    steps = f"      - run: echo {TITLE}\n      - uses: actions/checkout@v4\n"
+    file.write_text(HEAD + steps, encoding="utf-8")
+    code, out, _ = cli("--ignore", "WG001", "--ignore", "WG004", "--ignore", "WG006", file)
+    assert (code, out) == (0, "")
 
 
 def test_callers_in_other_files_are_known_to_the_fix(tmp_path, monkeypatch):

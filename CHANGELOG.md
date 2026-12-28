@@ -15,8 +15,11 @@ level deeper; `scripts/release_check.py` checks that the two agree.
   in sight needs it for git.
 - **`--diff`** prints the changes, writes nothing, and exits with 1 if there are any.
 
-What isn't certain stays, with the reason: a value that would still run as code (`eval`, `ssh`, `bash -c`,
-`sed`, a script written to a file), one that may be several arguments, PowerShell, a token a step may need.
+What isn't certain stays, with the reason: a value that could still run as code (`eval`, `ssh`, `bash -c`,
+`sed`, a calculation, a script written to a file), also after a detour through variables and pipes; one
+that may be several arguments; PowerShell; a token a step may need.
+
+`--ignore A --ignore B` now ignores both; the last one used to win.
 
 `--fix` changes more than before. For pins only: `--fix --ignore WG004,WG006,WG008`.
 

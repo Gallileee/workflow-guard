@@ -175,7 +175,10 @@ def _move_to_env(text: str, wf: Workflow, pastes: list[Paste], kept: list[Note])
     try:
         places = _places(wf, pastes[0])
         positions = _positions(text, node)
-        _check_in_step(step, node)
+        env_node = get(step.node, "env")
+        _check_in_step(wf, step, node, env_node, get(step.node, "with"))
+        if env_node is not None and (not isinstance(env_node, MappingNode) or not env_node.value):
+            raise _Kept("the step's 'env:' isn't a list of names")
     except _Kept as e:
         for paste in pastes:
             keep(paste, str(e))
@@ -187,7 +190,7 @@ def _move_to_env(text: str, wf: Workflow, pastes: list[Paste], kept: list[Note])
         start = paste.expr.start
         if start not in done:
             try:
-                if why := places[start].refusal(_several(paste)):
+                if why := places[start].refusal(_one_text(paste), _is_pattern(wf, paste)):
                     raise _Kept(why)
                 name, value = _variable(wf, paste, env)
             except _Kept as e:
@@ -257,7 +260,7 @@ def _check_shell(wf: Workflow, step: Step) -> None:
         "the runner may be Windows, where scripts are PowerShell; add 'shell: bash' if they aren't"
     )
     labels = _labels(job, get(job, "runs-on"))
-    if not labels or not all(_LINUX.search(label) for label in labels):
+    if not labels or not all(_LINUX.search(label) and "${{" not in label for label in labels):
         raise unsure
 
 
@@ -268,13 +271,16 @@ def _labels(job: Node | None, node: Node | None) -> list[str]:
         node = get(node, "labels")
     if isinstance(node, SequenceNode):
         labels = [label for item in node.value for label in _labels(job, item)]
-        return [label for label in labels if _LINUX.search(label)][:1] or labels
+        return [label for label in labels if _LINUX.search(label) and "${{" not in label][:1] or labels
     value = (scalar(node) or "").strip()
     if match := re.fullmatch(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}", value):
         matrix = get(get(job, "strategy"), "matrix")
         values = [get(matrix, match[1])]
         include = get(matrix, "include")
-        values += [get(item, match[1]) for item in include.value] if isinstance(include, SequenceNode) else []
+        if isinstance(include, SequenceNode):
+            values += [get(item, match[1]) for item in include.value]
+        elif include is not None:
+            return ["?"]  # only known when the workflow runs
         found: list[str] = []
         for node in values:
             for item in node.value if isinstance(node, SequenceNode) else [node] if node else []:
@@ -283,14 +289,29 @@ def _labels(job: Node | None, node: Node | None) -> list[str]:
     return [value] if value else []
 
 
-def _several(paste: Paste) -> bool:
-    """May the value be meant as several arguments? Titles, names and secrets are one text."""
+_ARGUMENTS = re.compile(r"ARGS?\b|ARGUMENT|OPT|FLAG|PARAM|EXTRA|CMD|COMMAND|LIST|S$", re.IGNORECASE)
+
+
+def _one_text(paste: Paste) -> bool:
+    """A title, a name or a secret, not several arguments. An expression with operators or functions
+    may put arguments together."""
     first, *rest = paste.path.segments
-    return first not in ("github", "secrets") or rest[:2] == ["event", "inputs"]
+    if not re.fullmatch(r"\s*[\w.-]+\s*", paste.expr.inner) or first not in ("github", "secrets"):
+        return False
+    return rest[:2] != ["event", "inputs"] and not (first == "secrets" and _ARGUMENTS.search(rest[-1]))
 
 
-# Names a tool or the runner may read: a new variable must not be called like that by chance.
-_PREFIX = {"inputs": "INPUT", "secrets": "SECRET", "steps": "STEP", "needs": "JOB", "matrix": "MATRIX"}
+def _is_pattern(wf: Workflow, paste: Paste) -> bool:
+    """May the value be a pattern for file names (``*.txt``)?"""
+    name = paste.path.segments[-1]
+    return bool(re.search(r"files|glob|pattern|paths|includ|exclud", name)) or any(
+        re.search(r"[*?\[]", default) for default in _defaults(wf, paste.path.segments)
+    )
+
+
+# Names a tool may read: a new variable must not be called like that by chance. Not INPUT_ either: the
+# runner sets INPUT_SCRIPT and the like for an action's own inputs.
+_PREFIX = {"inputs": "IN", "secrets": "SECRET", "steps": "STEP", "needs": "JOB", "matrix": "MATRIX"}
 _SETS = (
     r"(?<![\w$]){0}(?:\[[^]]*\])?\+?="
     r"|\b(?:read|unset|local|declare|mapfile|readarray|for|printf\s+-v)\b[^\n;|&]*\b{0}\b"
@@ -320,7 +341,11 @@ def _variable(wf: Workflow, paste: Paste, env: dict[str, str]) -> tuple[str, str
     _check_default(wf, path)
     value = f"${{{{ {inner} }}}}"
     for name, known in {**own, **env}.items():
-        if known is not None and known.replace(" ", "") == value.replace(" ", ""):
+        if (
+            known is not None
+            and re.fullmatch(r"[A-Za-z_]\w*", name)
+            and known.replace(" ", "") == value.replace(" ", "")
+        ):
             if not re.search(_SETS.format(re.escape(name)), script):
                 return name, env.get(name, "")
 
@@ -337,7 +362,10 @@ def _variable(wf: Workflow, paste: Paste, env: dict[str, str]) -> tuple[str, str
     taken = {
         name for level in (wf.root, wf.job.get(paste.step.job_id)) for name, _ in items(get(level, "env"))
     }
-    taken |= {*own, *env, *re.findall(r"\w+", script)}
+    taken |= {*own, *env}
+    for step in wf.job_steps(paste.step.job_id):  # also what an earlier step writes to $GITHUB_ENV
+        for node in (get(step.node, "run"), get(get(step.node, "with"), "script")):
+            taken |= set(re.findall(r"\w+", scalar(node) or ""))
     name, n = base, 2
     while name in taken:
         name, n = f"{base}_{n}", n + 1
@@ -351,34 +379,46 @@ def _tokens(inner: str) -> list:
         raise _Kept("it isn't a valid expression") from None
 
 
+def _defaults(wf: Workflow, path: tuple[str, ...]) -> Iterator[str]:
+    """What the input ``path`` names is when the caller doesn't say."""
+    if path[0] == "inputs" and len(path) > 1:
+        events = [get(get(wf.root, "on"), event) for event in ("workflow_call", "workflow_dispatch")]
+        for declared in (get(node, "inputs") for node in (wf.root, *events)):
+            for name, about in items(declared):
+                if name.lower() == path[1]:
+                    yield scalar(get(about, "default")) or ""
+
+
 def _check_default(wf: Workflow, path: tuple[str, ...]) -> None:
     """An input whose default is written for the shell (``$HOME/bin``, ``~/x``) needs the paste."""
-    if path[0] != "inputs" or len(path) < 2:
-        return
-    places = [get(wf.root, "inputs")]
-    places += [
-        get(get(get(wf.root, "on"), event), "inputs") for event in ("workflow_call", "workflow_dispatch")
-    ]
-    for declared in places:
-        for name, about in items(declared):
-            if name.lower() == path[1] and re.search(r"[$`]|^~", scalar(get(about, "default")) or ""):
-                raise _Kept("the input's default is written for the shell")
+    if any(re.search(r"[$`]|^~", default) for default in _defaults(wf, path)):
+        raise _Kept("the input's default is written for the shell")
 
 
 # --- edits in the YAML text ---------------------------------------------------------------------------
 
 
-def _check_in_step(step: Step, node: Node) -> None:
+def _check_in_step(wf: Workflow, step: Step, *parts: Node | None) -> None:
+    """The step and ``parts`` of it have to be written once, and for this step only."""
     if step.node.flow_style:
         raise _Kept("the step is written in {...}")
-    env = get(step.node, "env")
-    inside = [n for n in (node, env, get(step.node, "with")) if n is not None]
-    if any(not step.node.start_mark.index <= n.start_mark.index < step.node.end_mark.index for n in inside):
-        raise _Kept("it is shared with another step (a YAML alias)")
-    if env is not None and (not isinstance(env, MappingNode) or not env.value):
-        raise _Kept("the step's 'env:' isn't a list of names")
-    if any(k.value == "<<" for k, _ in (env.value if env is not None else [])):
-        raise _Kept("the step's 'env:' is shared with another step (a YAML alias)")
+    for part in parts:
+        if part is None:
+            continue
+        users = {id(s.node) for s in wf.steps() for n in _values(s.node) if n is part}
+        inside = step.node.start_mark.index <= part.start_mark.index < step.node.end_mark.index
+        if len(users) > 1 or not inside:
+            raise _Kept("it is shared with another step (a YAML alias)")
+        if isinstance(part, MappingNode) and any(scalar(k) == "<<" for k, _ in part.value):
+            raise _Kept("it is shared with another step (a YAML alias)")
+
+
+def _values(step: Node) -> Iterator[Node]:
+    """What a step's keys hold, and the inputs under ``with:``."""
+    for key, value in items(step):
+        yield value
+        if key == "with":
+            yield from (v for _, v in items(value))
 
 
 def _positions(text: str, node: ScalarNode) -> list[int]:
@@ -412,8 +452,11 @@ def _in_file(edit: Edit, positions: list[int], node: ScalarNode) -> Edit:
     return positions[start], positions[end - 1] + 1, new
 
 
-def _line_break(text: str) -> str:
-    return "\r\n" if "\r\n" in text else "\n"
+def _line_break(text: str, at: int) -> str:
+    """The line break at the end of the line of ``text[at]`` (of the one before, at the end)."""
+    end = text.find("\n", at)
+    end = text.rfind("\n") if end < 0 else end
+    return "\r\n" if text[max(end - 1, 0) : end] == "\r" else "\n"
 
 
 def _yaml(value: str, flow: bool = False) -> str:
@@ -424,7 +467,7 @@ def _yaml(value: str, flow: bool = False) -> str:
 
 def _env_edit(text: str, step: Step, before: str, env: dict[str, str]) -> Edit:
     """New lines at the top of the step's ``env:``, or an ``env:`` before its ``run:``/``with:``."""
-    br = _line_break(text)
+    br = _line_break(text, step.node.start_mark.index)
     if (old := get(step.node, "env")) is not None:
         at = old.value[0][0].start_mark
         if old.flow_style:
@@ -446,9 +489,21 @@ def _indent(step: Step) -> int:
 
 # --- WG006: persist-credentials: false ------------------------------------------------------------------
 
-_GIT_REMOTE = re.compile(
-    r"\bgit\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(push|fetch|pull|clone|submodule|ls-remote|remote\s+update|lfs)\b"
-    r"|\bgh\s+(pr\s+checkout|pr\s+create|repo\s+sync|repo\s+clone)\b"
+_GIT = re.compile(r"(?<![\w./-])git(?![\w/-]|\.\w)(?P<rest>[^\n;|&)]*)")
+_GIT_OPTIONS = re.compile(r"\s+(?:-[Cc]\s+(?:\"[^\"]*\"|'[^']*'|\S+)|--?[\w-]+(?:=\S+)?)")
+_GIT_LOCAL = {
+    *("add", "am", "apply", "archive", "blame", "branch", "cat-file", "check-ignore", "checkout", "clean"),
+    *("cherry-pick", "commit", "commit-tree", "config", "describe", "diff", "diff-index", "diff-tree"),
+    *("for-each-ref", "format-patch", "gc", "grep", "hash-object", "init", "log", "ls-files", "ls-tree"),
+    *("merge-base", "mv", "name-rev", "notes", "read-tree", "reflog", "reset", "restore", "rev-list"),
+    *("rev-parse", "rm", "shortlog", "show", "show-ref", "stash", "status", "switch", "symbolic-ref", "tag"),
+    *("update-index", "var", "verify-commit", "verify-tag", "version", "whatchanged", "write-tree"),
+}
+"""git commands that never talk to the remote."""
+_PUSHES = re.compile(
+    r"\bgh\s+(?:pr\s+(?:checkout|create|merge)|repo\s+(?:sync|clone|fork))\b|\b(?:semantic-release|release-it"
+    r"|standard-version|np|lerna|changesets?|goreleaser|bump2version|bumpversion|bumpp|gh-pages|mike)\b"
+    r"|\bnx\s+(?:release|affected)|\bcz\s+bump|\bmvn\b.*\brelease:|\bcargo\s+(?:release|workspaces)"
 )
 _USES_GIT = re.compile(
     r"changed-files|paths-filter|auto-commit|create-pull-request|git-push|github-push|gh-pages|pages-deploy"
@@ -470,6 +525,7 @@ def _drop_credentials(text: str, wf: Workflow, kept: list[Note]) -> Iterator[_Ch
             continue
         try:
             _check_token_unused(wf, step)
+            _check_in_step(wf, step, uses, get(step.node, "with"))
             edit = _credentials_edit(text, step)
         except _Kept as e:
             kept.append(Note(line, "WG006", f"the checkout keeps its token: {e}"))
@@ -492,18 +548,36 @@ def _check_token_unused(wf: Workflow, step: Step) -> None:
     if allowed not in ("read", "none", "read-all"):
         raise _Kept("the job may write to the repository, so a later step may push")
     for other in wf.job_steps(step.job_id):
-        if match := _GIT_REMOTE.search(scalar(get(other.node, "run")) or ""):
-            raise _Kept(f"a step runs '{' '.join(match[0].split())}'")
+        if command := _git_with_remote(scalar(get(other.node, "run")) or ""):
+            raise _Kept(f"a step runs '{command}'")
+        if (other.uses or "").startswith("./"):
+            raise _Kept(f"what {other.uses} does with git isn't checked")
         if _USES_GIT.search(action_name(other.uses)):
             raise _Kept(f"{action_name(other.uses)} may need it")
+        if action_name(other.uses) == GITHUB_SCRIPT and re.search(
+            r"\bgit\b", other.with_value("script") or ""
+        ):
+            raise _Kept("a github-script runs git")
+
+
+def _git_with_remote(script: str) -> str:
+    """The command in a script that may use the remote ("" if there is none)."""
+    script = re.sub(r"\\\r?\n\s*", " ", script)
+    script = re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", script)
+    for match in _GIT.finditer(script):
+        rest = match["rest"]
+        while option := _GIT_OPTIONS.match(rest):
+            rest = rest[option.end() :]
+        name = (re.match(r"\s+([a-z][\w-]*)", rest) or [""] * 2)[1]
+        if name not in _GIT_LOCAL and rest.strip(" \"'"):
+            return " ".join(match[0].split())
+    match = _PUSHES.search(script)
+    return " ".join(match[0].split()) if match else ""
 
 
 def _credentials_edit(text: str, step: Step) -> Edit:
-    br, uses, given = _line_break(text), get(step.node, "uses"), get(step.node, "with")
-    if step.node.flow_style:
-        raise _Kept("the step is written in {...}")
-    if not step.node.start_mark.index <= uses.start_mark.index < step.node.end_mark.index:
-        raise _Kept("it is shared with another step (a YAML alias)")
+    uses, given = get(step.node, "uses"), get(step.node, "with")
+    br = _line_break(text, uses.start_mark.index)
     if given is None:
         column = key_node(step.node, "uses").start_mark.column
         at = text.find("\n", uses.end_mark.index)
@@ -511,8 +585,6 @@ def _credentials_edit(text: str, step: Step) -> Edit:
         return (len(text), len(text), f"{br}{new}") if at < 0 else (at + 1, at + 1, f"{new}{br}")
     if not isinstance(given, MappingNode) or not given.value:
         raise _Kept("the step's 'with:' isn't a list of inputs")
-    if not step.node.start_mark.index <= given.start_mark.index < step.node.end_mark.index:
-        raise _Kept("it is shared with another step (a YAML alias)")
     at = given.value[0][0].start_mark
     end = ", " if given.flow_style else f"{br}{' ' * at.column}"
     return at.index, at.index, f"persist-credentials: false{end}"

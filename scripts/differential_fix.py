@@ -163,7 +163,7 @@ class JavaScript:
             lambda: f'"{e()}"',
             lambda: "'" + parts(['"', "\\'"]) + "'",
             lambda: '"' + parts(["'", '\\"', "`"]) + '"',
-            lambda: "`" + parts(["'", '"', "\\`", "\n", "${A}", "$"]) + "`",
+            lambda: "`" + parts(["'", '"', "\\`", "\n", "${A}", "$ "]) + "`",
             lambda: "/['\"`/]/.test('a')",
             lambda: "6 / 2 / 1",
         ]
@@ -251,7 +251,7 @@ def make(language: str, seed: int, count: int, report: Report) -> list[Case]:
             continue
         edits, names, kept = set(), [], []
         for i, (expr, place) in enumerate(zip(exprs, places, strict=True)):
-            if place.refusal(False):
+            if place.refusal(True):
                 kept.append((i, len(exprs)))
                 continue
             names.append(expr.inner.strip().upper())

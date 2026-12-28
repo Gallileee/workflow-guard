@@ -10,7 +10,7 @@ def fix(script, places, several=False):
     """``script`` with every ``${{ x }}`` read from the variable X, or the first reason why not."""
     edits = set()
     for expr, place in zip(find_expressions(script), places, strict=True):
-        if reason := place.refusal(several):
+        if reason := place.refusal(not several):
             return f"no: {reason}"
         name = expr.inner.strip().upper().replace("TOJSON(X)", "X")
         edits |= set(place.edits(name))
@@ -41,7 +41,7 @@ def js(script):
         ("echo 'it'\\''s ${{ x }}'", "echo 'it'\\''s '\"$X\""),
         ("""curl -d '{"t": "${{ x }}"}' u""", """curl -d '{"t": "'"$X"'"}' u"""),
         ("T=${{ x }}", 'T="$X"'),
-        ("T=v${{ x }} make", 'T=v"$X" make'),
+        ("T=v${{ x }} ./run", 'T=v"$X" ./run'),
         ("export T=${{ x }}", 'export T="$X"'),
         ("docker push repo:${{ x }}", 'docker push repo:"$X"'),
         ('[ "${{ x }}" = y ] && echo ok', '[ "$X" = y ] && echo ok'),
@@ -63,7 +63,6 @@ def js(script):
         ("(cd ${{ x }} && make)", '(cd "$X" && make)'),
         ("diff <(echo ${{ x }}) b", 'diff <(echo "$X") b'),
         ('echo "\\"${{ x }}\\""', 'echo "\\"$X\\""'),
-        ("jq '.a == \"${{ x }}\"' f", "jq '.a == \"'\"$X\"'\"' f"),
         ('bash build.sh "${{ x }}"', 'bash build.sh "$X"'),
         ("python tool.py <<EOF\n${{ x }}\nEOF", "python tool.py <<EOF\n$X\nEOF"),
         ('a=("${{ x }}" b)', 'a=("$X" b)'),
@@ -96,10 +95,10 @@ CODE = "runs it as code"
         ('bash -c "$(echo ${{ x }})"', f"'bash' {CODE}"),
         ('sed -i "s/V/${{ x }}/" f', f"'sed' {CODE}"),
         ("awk '{print \"${{ x }}\"}' f", f"'awk' {CODE}"),
-        ('C="echo ${{ x }}"\neval "$C"', "it is kept in $C, and 'eval' runs text as code"),
-        ('C=${{ x }}\nD="a ${C}"\nssh host "$D"', "it is kept in $C, and 'ssh' runs text as code"),
-        ('C=$(echo ${{ x }})\nsed "s/a/$C/" f', "it is kept in $C, and 'sed' runs text as code"),
-        ("cat > run.sh <<EOF\necho ${{ x }}\nEOF", "it is written to run.sh, a file with code"),
+        ('C="echo ${{ x }}"\neval "$C"', f"'eval' {CODE}"),
+        ('C=${{ x }}\nD="a ${C}"\nssh host "$D"', f"'ssh' {CODE}"),
+        ('C=$(echo ${{ x }})\nsed "s/a/$C/" f', f"'sed' {CODE}"),
+        ("cat > run.sh <<EOF\necho ${{ x }}\nEOF", "it is written to run.sh, which may be a script"),
         ("cat <<'EOF'\n${{ x }}\nEOF", "nothing is replaced in a quoted heredoc"),
         ("echo $'a ${{ x }}'", "it is in $'...'"),
         ("echo `echo ${{ x }}`", "it is in backquotes"),
@@ -108,7 +107,8 @@ CODE = "runs it as code"
         ('echo "${A:-${{ x }}}"', "it is in ${...}"),
         ("for f in ${{ x }}; do echo; done", "the loop may split it into several words"),
         ("a=(${{ x }})", "it may be a list of several words"),
-        ("[[ $A =~ ${{ x }} ]]", "it is a pattern after =~"),
+        ("[[ $A =~ ${{ x }} ]]", "it is a pattern"),
+        ("[[ $A == ${{ x }} ]]", "it is a pattern"),
         ("echo \\${{ x }}", "a '\\' is in front of it"),
         ('echo "$${{ x }}"', "a '$' is in front of it"),
     ],
@@ -119,14 +119,14 @@ def test_what_a_variable_cannot_replace_is_left_alone(script, reason):
 
 def test_a_value_that_may_be_several_arguments_is_only_quoted_where_that_is_the_same():
     for script in ("npm test ${{ x }}", "docker build ${{ x }} .", "ls -l \\\n  ${{ x }}"):
-        assert shell(script, several=True) == "no: without quotes it may be several arguments"
+        assert shell(script, several=True) == "no: without quotes it may be several arguments, or none"
     for script in (
         "echo ${{ x }}",
         "A=${{ x }}",
         "cd ${{ x }}",
         "npm i a@${{ x }}",
         'npm test "${{ x }}"',
-        "a > ${{ x }}",
+        "a > ${{ x }}.txt",
     ):
         assert not shell(script, several=True).startswith("no"), script
 
@@ -153,6 +153,8 @@ def test_a_script_that_does_not_end_its_quotes_is_not_touched(script):
         ("/* ' */ a = /'/.test('${{ x }}')", "/* ' */ a = /'/.test(process.env.X)"),
         ("a = b / 2; c = '${{ x }}' / 1", "a = b / 2; c = process.env.X / 1"),
         ("const o = {a: '${{ x }}'}", "const o = {a: process.env.X}"),
+        ("/a/.exec('${{ x }}')", "/a/.exec(process.env.X)"),
+        ("setTimeout(() => f('${{ x }}'), 9)", "setTimeout(() => f(process.env.X), 9)"),
         ("a ? '${{ x }}' : 'n'", "a ? process.env.X : 'n'"),
         ("`${ {a: `${{ x }}`}.a }`", "`${ {a: `${process.env.X}`}.a }`"),
     ],
@@ -168,11 +170,26 @@ def test_a_github_script_reads_the_variable(before, after):
         ("a = ${{ toJSON(x) || toJSON(y) }}", "it is code, not text in quotes"),
         ("const o = {'${{ x }}': 1}", "it is the name of a property"),
         ("f('a `${{ x }}` b')", "the text around it has a ` or ${"),
-        ("require('child_process').execSync('ls ${{ x }}')", "the script runs commands with a shell"),
-        ("exec.exec('bash', ['-c', 'ls ${{ x }}'])", "the script runs commands with a shell"),
+        ("require('child_process').execSync('ls ${{ x }}')", "the script starts other programs"),
+        ("exec.exec('bash', ['-c', 'ls ${{ x }}'])", "the script starts other programs"),
+        ("exec.exec('ssh', ['h', 'echo ${{ x }}'])", "the script starts other programs"),
         ("eval('${{ x }}')", "the script runs text as code"),
+        ("(0, eval)('${{ x }}')", "the script runs text as code"),
+        ("setTimeout('f(${{ x }})')", "the script runs text as code"),
+        ("new AsyncFunction('${{ x }}')", "the script runs text as code"),
+        ("require('./${{ x }}.js')", "the script runs text as code"),
+        ("fs.writeFileSync('run.sh', '${{ x }}')", "the script writes files"),
+        ("f('\\1${{ x }}')", "the text around it has an escape that `...` doesn't allow"),
         ("a = /${{ x }}/", "it is in a regular expression"),
     ],
 )
 def test_what_a_github_script_keeps(script, reason):
     assert js(script) == f"no: {reason}"
+
+
+def test_a_name_or_a_secret_after_an_option_is_one_argument():
+    assert shell("tool --token ${{ x }}") == 'tool --token "$X"'
+    assert shell("tool ${{ x }}") == "no: without quotes it may be several arguments, or none"
+    script = "ls dist/${{ x }}"
+    place = in_shell(script, list(find_expressions(script)))[0]
+    assert not place.refusal(False) and "pattern" in place.refusal(False, pattern=True)

@@ -10,6 +10,7 @@ import argparse
 import difflib
 import json
 import os
+import re
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -98,6 +99,13 @@ def _script_input(text: str) -> str:
     return text
 
 
+class _Union(argparse.Action):
+    """``--ignore A --ignore B`` is ``--ignore A,B``."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        setattr(namespace, self.dest, (getattr(namespace, self.dest) or frozenset()) | values)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="workflow-guard",
@@ -126,6 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ignore",
         type=_parse_ids,
+        action=_Union,
         metavar="IDS",
         help="comma-separated rule ids to skip, e.g. WG006 (added to the config file's)",
     )
@@ -260,13 +269,20 @@ def _fix(
 
 
 def _diff(files: dict[Path, str], out: TextIO) -> None:
+    """In the form ``git apply`` takes: the lines as they are, with their own line breaks."""
     for path, new in files.items():
         with open(path, encoding="utf-8", newline="") as fh:
             old = fh.read()
-        name = path.as_posix()
-        lines = [text.replace("\r\n", "\n").splitlines() for text in (old, new)]
-        for line in difflib.unified_diff(*lines, f"a/{name}", f"b/{name}", lineterm=""):
-            out.write(one_line(line) + "\n")
+        root, full = Path.cwd().resolve(), path.resolve()
+        name = (full.relative_to(root) if full.is_relative_to(root) else path).as_posix()
+        lines = [re.findall(r"[^\n]*\n|[^\n]+$", text) for text in (old, new)]
+        for line in difflib.unified_diff(*lines, f"a/{name}", f"b/{name}"):
+            text, end = (
+                (line[:-1], "\n") if line.endswith("\n") else (line, "\n\\ No newline at end of file\n")
+            )
+            # Characters that could hide something in a terminal are escaped; a tab and the \r of \r\n can't.
+            text, end = (text[:-1], "\r" + end) if text.endswith("\r") else (text, end)
+            out.write("\t".join(one_line(part) for part in text.split("\t")) + end)
 
 
 def _link(args: argparse.Namespace, workflows: list[Workflow]) -> None:
@@ -314,7 +330,7 @@ def run(
     resolver: Resolver | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
-    out, err = Console(out), Console(err)
+    stdout, out, err = out, Console(out), Console(err)
     if args.list_rules:
         print(rule_list(), file=out)
         return 0
@@ -367,6 +383,8 @@ def run(
     if args.fix or args.diff:
         fixed = _fix(args, files, resolver, err, failed)
         if args.diff:
+            if out_is_console := getattr(stdout, "reconfigure", None):
+                out_is_console(encoding="utf-8", newline="\n")  # a patch: no \r\n for \n on Windows
             _diff(fixed, out)
             return 2 if errors else 1 if fixed else 0
         for path, text in fixed.items():

@@ -10,20 +10,20 @@ what ``--fix`` has to write::
 
 ``in_shell`` and ``in_javascript`` give a ``Place`` for each expression: the edits, or the reason why
 a variable wouldn't do. There are two kinds of reasons. The script would mean something else (a list
-of words, a pattern, a quoted heredoc). Or the value would still run as code: in ``eval``, ``ssh``,
-``bash -c``, a ``sed`` program, a script written to a file. Such a finding has to stay.
+of words, a pattern, a quoted heredoc). Or the value would still run as code, in ``eval`` or ``ssh`` for
+example; for bash, ``flow`` finds that out. Such a finding has to stay.
 
 This reads scripts, it doesn't check them. Whatever doesn't add up raises ``Unclear``.
 """
 
 from __future__ import annotations
 
-import posixpath
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .expressions import Expression
+from .flow import ASSIGNS, VALUE, Command, Flow, Word
 
 Edit = tuple[int, int, str]
 """Replace ``script[start:end]`` with the text."""
@@ -44,14 +44,23 @@ class Place:
     """Edits next to it: other quotes around the text it is in."""
     reason: str = ""
     """Why a variable can't replace it ("" if it can)."""
+    bare: bool = False
+    """Without quotes: the pasted text was split into words, and patterns in it were filled in."""
     alone: bool = False
-    """An argument of its own without quotes: the pasted text may have been several arguments."""
+    """Without quotes, and an argument of its own."""
+    option: bool = False
+    """Right after an option that takes a value (``--token ${{ x }}``)."""
 
-    def refusal(self, several: bool) -> str:
-        """Why it has to stay, or "". ``several``: the value may be meant as several arguments."""
+    def refusal(self, one_text: bool, pattern: bool = False) -> str:
+        """Why it has to stay, or "". ``one_text``: the value is a title, a name or a secret, not
+        several arguments; ``pattern``: it may be one for file names."""
         if self.reason:
             return self.reason
-        return "without quotes it may be several arguments" if several and self.alone else ""
+        if self.bare and pattern:
+            return "without quotes it may be a pattern for file names"
+        if self.alone and not (one_text and self.option):
+            return "without quotes it may be several arguments, or none"
+        return ""
 
     def edits(self, name: str) -> tuple[Edit, ...]:
         return ((self.start, self.end, f"{self.before}{name}{self.after}"), *self.also)
@@ -59,82 +68,24 @@ class Place:
 
 # --- shell --------------------------------------------------------------------------------------
 
-_VALUE = "\0"  # an expression, in the text of a word
 _NAME_GOES_ON = re.compile(r"[A-Za-z0-9_\[]")  # after $NAME these would belong to the name
-_ASSIGNS = re.compile(r"([A-Za-z_]\w*)(?:\[[^]]*\])?\+?=")
-_KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"}
-_WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "builtin", "nice"}
-_RUNS_TEXT = {
-    *("eval", "ssh", "sshpass", "su", "trap", "watch", "parallel", "xargs", "expect", "osascript"),
-    *("sed", "gsed", "awk", "gawk", "mawk", "nawk"),
-}
-"""Commands whose arguments are programs, in the shell's language or their own."""
-_INTERPRETERS = re.compile(
-    r"(?:ba|z|da|k|a|fi)?sh|pwsh|powershell|cmd|python[\d.]*|node|deno|bun|perl|ruby|php|lua|Rscript"
-    r"|psql|mysql|mariadb|sqlite3"
-)
-_CODE_FLAG = re.compile(
-    r"-[A-Za-z]*[ceErpC]|--?(?:eval|print|command|execute|Command|EncodedCommand)(?:=.*)?|/[cC]", re.DOTALL
-)
-_CODE_FILE = re.compile(
-    r"\.(?:(?:ba|z)?sh|py|[cm]?[jt]s|rb|pl|php|lua|ps1|bat|cmd|groovy|mk|(?:bash|z)rc|(?:bash_)?profile)$"
-    r"|(?:^|/)(?:Dockerfile|Makefile|Jenkinsfile)[^/]*$"
-)
 _ONE_WORD = {"echo", "printf", "[", "[[", "test", "cd", "case", "export", "local", "readonly", "declare"}
 """Commands for which one argument is the same as its words, or that take only one there."""
-
-
-@dataclass
-class _Word:
-    text: str = ""
-    redirect: str = ""
-    """``>`` or ``<`` for the name of a file."""
-
-
-@dataclass
-class _Command:
-    parent: _Command | None = None
-    """The command this one is inside of (``$(...)``)."""
-    array: bool = False
-    words: list[_Word] = field(default_factory=list)
-    stdin: bool = False
-    """Has a heredoc or ``<<<``."""
-    piped_to: _Command | None = None
-
-    def first(self) -> int:
-        """The index in ``words`` of the command's name (or past the end)."""
-        wrapped = False
-        for i, word in enumerate(self.words):
-            if word.redirect or word.text in _KEYWORDS or _ASSIGNS.match(word.text):
-                continue
-            if word.text in _WRAPPERS:
-                wrapped = True
-            elif not (wrapped and word.text.startswith("-")):
-                return i
-        return len(self.words)
-
-    def runs_code(self, piped: bool = False) -> str:
-        """The name of what runs this command's text (or what it reads) as code, or ""."""
-        words = [w.text for w in self.words if not w.redirect]
-        for i, word in enumerate(words):
-            name = posixpath.basename(word).removesuffix(".exe")
-            if name in _RUNS_TEXT:
-                return name
-            if _INTERPRETERS.fullmatch(name):
-                rest = words[i + 1 :]
-                if any(_CODE_FLAG.fullmatch(a) for a in rest):
-                    return name
-                if (self.stdin or piped) and (not rest or rest[0].startswith("-")):
-                    return name
-        return ""
+_TAKES_A_VALUE = re.compile(
+    r"-[mtbupkndHe]|--?(?:[\w-]*-)?(?:user|username|name|pass|password|token|key|secret|title|body|message|notes|head"
+    r"|base|branch|ref|tag|url|host|server|registry|source|id|email|project|org|region|account|role|arn|file|dir)"
+)
+"""Options with a value of their own; after others (``--name-only``) the text may have been empty."""
+_CALCULATION = "it is part of a calculation"
 
 
 @dataclass
 class _Found:
     place: Place
-    command: _Command
-    word: _Word | None
-    """None in a comment and in a heredoc."""
+    command: Command | None
+    """None in a comment."""
+    word: Word | None
+    """None in a heredoc."""
     quoted: bool
 
 
@@ -143,18 +94,20 @@ class _Shell:
         self.text = text
         self.at = {e.start: e for e in exprs}
         self.found: dict[int, _Found] = {}
-        self.commands: list[_Command] = []
+        self.commands: list[Command] = []
+        self.functions: set[str] = set()
+        self.sums: list[str] = []
 
     # Each method below reads from ``i`` and returns where it stopped.
 
-    def put(self, i: int, command: _Command, word: _Word | None, quoted: bool, place: Place) -> int:
+    def put(self, i: int, command: Command | None, word: Word | None, quoted: bool, place: Place) -> int:
         """The expression at ``i``."""
         before = self.text[i - 1] if i else ""
         if before in ("$", "\\") and not self._escaped(i - 1):
             place.reason = place.reason or f"a '{before}' is in front of it"
         self.found[i] = _Found(place, command, word, quoted)
         if word is not None:
-            word.text += _VALUE
+            word.text += VALUE
         return self.at[i].end
 
     def _escaped(self, i: int) -> bool:
@@ -163,23 +116,23 @@ class _Shell:
             n += 1
         return n % 2 == 1
 
-    def refuse(self, i: int, end: int, command: _Command, word: _Word | None, reason: str) -> None:
+    def refuse(self, i: int, end: int, command: Command, word: Word | None, reason: str) -> None:
         for start in self.at:
             if i <= start < end:
                 self.put(start, command, word, True, Place(reason=reason))
 
-    def new(self, parent: _Command | None, array: bool = False) -> _Command:
-        command = _Command(parent, array)
+    def new(self, parent: Command | None, array: bool = False) -> Command:
+        command = Command(parent, array)
         self.commands.append(command)
         return command
 
-    def code(self, i: int, close: str, parent: _Command | None, array: bool = False) -> int:
+    def code(self, i: int, close: str, parent: Command | None, array: bool = False) -> int:
         """Commands up to ``close`` (or the end of the script for "")."""
         text, cases = self.text, 0
         command = self.new(parent, array)
-        word: _Word | None = None
+        word: Word | None = None
         redirect = ""
-        heredocs: list[tuple[str, bool, bool, _Command]] = []
+        heredocs: list[tuple[str, bool, bool, Command]] = []
 
         def end_word() -> None:
             nonlocal word, cases
@@ -188,10 +141,10 @@ class _Shell:
                     cases += 1 if word.text == "case" else -1
             word = None
 
-        def current() -> _Word:
+        def current() -> Word:
             nonlocal word, redirect
             if word is None:
-                word = _Word(redirect=redirect)
+                word = Word(redirect=redirect)
                 redirect = ""
                 command.words.append(word)
             return word
@@ -219,7 +172,7 @@ class _Shell:
             elif c == "#" and word is None:
                 while i < len(text) and text[i] != "\n":
                     if i in self.at:
-                        i = self.put(i, _Command(), None, True, Place(i, self.at[i].end, "$"))
+                        i = self.put(i, None, None, True, Place(i, self.at[i].end, "$"))
                     else:
                         i += 1
             elif c in " \t\r":
@@ -228,6 +181,7 @@ class _Shell:
             elif c == "\n":
                 end_word()
                 i += 1
+                redirect = ""
                 for delimiter, strip, raw, owner in heredocs:
                     i = self.heredoc(i, delimiter, strip, raw, owner)
                 heredocs.clear()
@@ -239,15 +193,16 @@ class _Shell:
                 end_word()
                 if text.startswith("<<<", i):
                     command.stdin = True
-                    redirect, i = "<", i + 3
+                    redirect, i = "<<<", i + 3
                 elif text.startswith("<<", i):
                     command.stdin = True
                     i, delimiter, strip, raw = self.delimiter(i + 2)
                     heredocs.append((delimiter, strip, raw, command))
                 elif text.startswith("(", i + 1):
-                    current()
+                    current().text += "<("
                     i = self.code(i + 2, ")", command)
                 else:
+                    command.stdin |= c == "<"
                     redirect, i = c, i + 1
                     while i < len(text) and text[i] in ">&|":
                         i += 1
@@ -263,13 +218,14 @@ class _Shell:
                 if pipe:
                     last.piped_to = command
             elif c == "(":
-                if word is not None and _ASSIGNS.fullmatch(word.text):
+                if word is not None and ASSIGNS.fullmatch(word.text):
                     i = self.code(i + 1, ")", command, array=True)
                 elif word is not None and re.match(r"\(\s*\)", text[i:]):  # name()
                     i = text.index(")", i) + 1
+                    self.functions.add(word.text)
                     word, command = None, self.new(parent, array)
-                elif text.startswith("((", i) and command.first() == len(command.words):
-                    i = self.brackets(i, "(", ")", command, None, "it is part of a calculation")
+                elif text.startswith("((", i) and command.name in ("", "for"):
+                    i = self.calculation(i, "(", ")", command, None)
                 else:
                     end_word()
                     i = self.code(i + 1, ")", command)
@@ -288,7 +244,7 @@ class _Shell:
             raise Unclear
         return i
 
-    def single(self, i: int, command: _Command, word: _Word) -> int:
+    def single(self, i: int, command: Command, word: Word) -> int:
         """``'...'``: the variable goes between a closing and an opening quote."""
         inside, j = [], i + 1
         while j < len(self.text) and self.text[j] != "'":
@@ -307,7 +263,7 @@ class _Shell:
             self.put(start, command, word, True, place)
         return j + 1
 
-    def double(self, i: int, command: _Command, word: _Word | None, close: str, stop: int = -1) -> int:
+    def double(self, i: int, command: Command, word: Word | None, close: str, stop: int = -1) -> int:
         """Text in which variables are replaced: up to ``"``, or a heredoc's up to ``stop``."""
         text, stop = self.text, len(self.text) if stop < 0 else stop
         while i < stop:
@@ -340,10 +296,12 @@ class _Shell:
             raise Unclear
         return i
 
-    def dollar(self, i: int, command: _Command, word: _Word | None, quoted: bool) -> int:
+    def dollar(self, i: int, command: Command, word: Word | None, quoted: bool) -> int:
         text = self.text
         if text.startswith("$((", i):
-            return self.brackets(i + 1, "(", ")", command, word, "it is part of a calculation")
+            return self.calculation(i + 1, "(", ")", command, word)
+        if text.startswith("$[", i):
+            return self.calculation(i + 1, "[", "]", command, word)
         if text.startswith("$(", i):
             if word is not None:
                 word.text += "$("
@@ -365,7 +323,12 @@ class _Shell:
             word.text += "$"
         return i + 1
 
-    def backquotes(self, i: int, command: _Command, word: _Word | None) -> int:
+    def calculation(self, i: int, opens: str, closes: str, command: Command, word: Word | None) -> int:
+        end = self.brackets(i, opens, closes, command, word, _CALCULATION)
+        self.sums.append(self.text[i:end])
+        return end
+
+    def backquotes(self, i: int, command: Command, word: Word | None) -> int:
         j = i + 1
         while j < len(self.text) and self.text[j] != "`":
             j = self.at[j].end if j in self.at else j + (2 if self.text[j] == "\\" else 1)
@@ -377,7 +340,7 @@ class _Shell:
         return j + 1
 
     def brackets(
-        self, i: int, opens: str, closes: str, command: _Command, word: _Word | None, reason: str
+        self, i: int, opens: str, closes: str, command: Command, word: Word | None, reason: str
     ) -> int:
         """To the bracket that closes the one at ``i``; brackets in quotes don't count."""
         text, depth, j = self.text, 0, i
@@ -413,7 +376,7 @@ class _Shell:
         quoted = bool(re.search(r"['\"\\]", word))
         return match.end(), re.sub(r"['\"\\]", "", word), self.text.startswith("-", i), quoted
 
-    def heredoc(self, i: int, delimiter: str, strip: bool, raw: bool, command: _Command) -> int:
+    def heredoc(self, i: int, delimiter: str, strip: bool, raw: bool, command: Command) -> int:
         end = i
         while end < len(self.text):
             line_end = self.text.find("\n", end)
@@ -426,78 +389,31 @@ class _Shell:
         if raw:
             self.refuse(i, end, command, None, "nothing is replaced in a quoted heredoc")
         else:
+            command.heredoc += self.text[i:end]
             self.double(i, command, None, "", end)
         line_end = self.text.find("\n", end)
         return len(self.text) if line_end < 0 else line_end + 1
 
-    # --- what the command does with it ---
-
-    def judge(self, found: _Found) -> None:
+    def shape(self, found: _Found) -> None:
+        """What the words around it make of the text."""
         place, command, word = found.place, found.command, found.word
-        if place.reason:
-            return
-        around: _Command | None = command
-        while around is not None:
-            name, reader = around.runs_code(), around.piped_to
-            while not name and reader is not None:
-                name, reader = reader.runs_code(piped=True), reader.piped_to
-            if name:
-                place.reason = f"'{name}' runs it as code"
-                return
-            for w in around.words:
-                if w.redirect == ">" and _CODE_FILE.search(w.text):
-                    file = w.text.replace(_VALUE, "...")
-                    place.reason = f"it is written to {file}, a file with code"
-                    return
-                if (assigned := _ASSIGNS.match(w.text)) and (
-                    around is not command or w is word or command.array
-                ):
-                    if name := self.runs_variable(assigned[1]):
-                        place.reason = f"it is kept in ${assigned[1]}, and '{name}' runs text as code"
-                        return
-            around = around.parent
-        if word is None:
-            return
         first = command.first()
-        name = command.words[first].text if first < len(command.words) else ""
         if command.array:
             place.reason = "" if found.quoted else "it may be a list of several words"
         elif first < len(command.words) and command.words[first] is word:
             place.reason = "it is the command itself"
-        elif found.quoted or word.redirect:
+        elif found.quoted or word.redirect or ASSIGNS.match(word.text):
             pass
-        elif name in ("for", "select"):
+        elif command.name in ("for", "select"):
             place.reason = "the loop may split it into several words"
-        elif any(w.text == "=~" for w in command.words):
-            place.reason = "it is a pattern after =~"
+        elif command.name == "[[" and {"=~", "=", "==", "!="} & set(command.args()):
+            if word is not command.words[first + 1]:
+                place.reason = "it is a pattern"
         else:
-            place.alone = word.text == _VALUE and name not in _ONE_WORD
-
-    def runs_variable(self, name: str) -> str:
-        """The command that runs ``$name`` as code, also after it was copied to other variables."""
-        names = {name}
-        while True:
-            uses = re.compile(r"\$\{?[#!]?(?:" + "|".join(map(re.escape, sorted(names))) + r")\b")
-            copies = {
-                m[1]
-                for command in self.commands
-                for word in command.words
-                if (m := _ASSIGNS.match(word.text)) and uses.search(word.text)
-            }
-            if copies <= names:
-                break
-            names |= copies
-        for command in self.commands:
-            readers, reader = [command], command.piped_to
-            while reader is not None:
-                readers.append(reader)
-                reader = reader.piped_to
-            for i, reader in enumerate(readers):
-                if ran := reader.runs_code(piped=i > 0):
-                    # What a heredoc says isn't kept, so it counts as naming the variable.
-                    if command.stdin or any(uses.search(w.text) for w in command.words):
-                        return ran
-        return ""
+            at = next(i for i, w in enumerate(command.words) if w is word)
+            place.bare = True
+            place.alone = word.text == VALUE and command.name not in _ONE_WORD
+            place.option = at > 0 and _TAKES_A_VALUE.fullmatch(command.words[at - 1].text) is not None
 
 
 def in_shell(script: str, exprs: Sequence[Expression]) -> list[Place]:
@@ -506,8 +422,14 @@ def in_shell(script: str, exprs: Sequence[Expression]) -> list[Place]:
     shell.code(0, "", None)
     if len(shell.found) != len(exprs):
         raise Unclear
+    shell.functions |= {c.args()[1] for c in shell.commands if c.args()[:1] == ["function"] and c.args()[1:]}
+    flow = Flow(script, shell.commands, shell.functions, shell.sums)
     for found in shell.found.values():
-        shell.judge(found)
+        if found.command is None or found.place.reason:
+            continue
+        found.place.reason = flow.refusal(found.command, found.word)
+        if not found.place.reason and found.word is not None:
+            shell.shape(found)
     return [shell.found[e.start].place for e in exprs]
 
 
@@ -515,8 +437,13 @@ def in_shell(script: str, exprs: Sequence[Expression]) -> list[Place]:
 
 _ENV = "process.env."
 _TOJSON = re.compile(r"\s*tojson\s*\(", re.IGNORECASE)
-_RUNS_JS = re.compile(r"\beval\s*\(|\bFunction\s*\(|\bvm\b")
-_RUNS_SHELL = re.compile(r"\bchild_process\b|\bexecSync\b|\bspawnSync\b|\bshell\s*:\s*true|['\"`]-\w*c['\"`]")
+_RUNS_JS = re.compile(
+    r"\beval\b|Function\b|\bvm\b|\bset(?:Timeout|Interval)\s*\(\s*[^\s(\w]|\b(?:require|import)\s*\([^)]*\$\{\{"
+)
+_RUNS_SHELL = re.compile(
+    r"\bchild_process\b|\bexec\s*\.|\bexec(?:Sync|File|a|aCommand)?\s*\((?<!\.exec\()|\bspawn(?:Sync)?\b|getExecOutput|\bshell\b"
+)
+_WRITES = re.compile(r"\bwriteFile|\bappendFile|\bcreateWriteStream|\bfs\.write|\bcopyFile")
 _NAME = re.compile(r"[\w$]+")
 _BEFORE_REGEX = {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "do", "else"}
 
@@ -615,6 +542,8 @@ class _JavaScript:
         end, reason = j + 1, ""
         if previous in ("{", ",") and re.match(r"\s*:", text[end:]):
             reason = "it is the name of a property"
+        elif re.search(r"\\\d", rest):
+            reason = "the text around it has an escape that `...` doesn't allow"
         elif "`" in rest or "${" in rest:
             reason = "the text around it has a ` or ${"
         for start in inside:
@@ -670,7 +599,9 @@ def in_javascript(script: str, exprs: Sequence[Expression]) -> list[Place]:
     if _RUNS_JS.search(script):
         runs = "the script runs text as code"
     elif _RUNS_SHELL.search(script):
-        runs = "the script runs commands with a shell"
+        runs = "the script starts other programs"
+    elif _WRITES.search(script):
+        runs = "the script writes files"
     places = [reader.places[e.start] for e in exprs]
     for place in places:
         place.reason = place.reason or runs
