@@ -42,6 +42,7 @@ _RUN_ARGUMENTS = {
         "mongo",
         "concurrently",
         "hyperfine",
+        "clickhouse",
         "ansible",
         "entr",
     ),
@@ -90,7 +91,7 @@ _TAKES_NAMES = {"unset", "read", "declare", "typeset", "local", "export", "reado
 _KEEPS = {"for", "select", "read", "mapfile", "readarray", "set", "getopts"}
 _DUMPS_ENV = re.compile(
     r"(?:^|[\s;|&(])(?:env|set|export -p|declare -p|typeset -p|declare -x)\s*(?:$|[|>;&)])"
-    r"|\bprintenv\b|\benvsubst\b|\bcompgen\b|\benviron\b|\bgetenv\b|process\.env|\bENV\[|/proc/|\$_\b|\$\{_\}",
+    r"|\bprintenv\b|\benvsubst\b|\bcompgen\b|\benviron\b|\bENVIRON\b|\bgetenv\b|process\.env|\bENV\[|/proc/|\$_\b|\$\{_\}",
     re.MULTILINE,
 )
 """What shows a script its environment, in which the new variable is."""
@@ -176,8 +177,8 @@ class Command:
     def runs(self, piped: bool) -> str:
         """The name of what runs the command's arguments, or what it reads, as code; or ""."""
         name, words = self.name, self.args()
-        if name.startswith("$") and not name.startswith("$("):
-            return name.replace(VALUE, "...")  # a command kept in a variable
+        if name.startswith("$"):  # a command kept in a variable, or put together
+            return "$(...)" if name.startswith("$(") else name.replace(VALUE, "...")
         if name in _RUN_ARGUMENTS_AS_COMMAND:
             return name
         for i, word in enumerate(words):
@@ -210,10 +211,17 @@ class Command:
     def files(self) -> list[str]:
         """The files it writes."""
         found = [w.text for w in self.words if w.redirect == ">"]
-        if posixpath.basename(self.name) in ("tee", "sponge"):
-            found += [a for a in self.args()[1:] if not a.startswith("-") and a != self.name]
-        if self.name == "dd":
-            found += [a[3:] for a in self.args() if a.startswith("of=")]
+        args = self.args()
+        for i, word in enumerate(args):
+            tool, rest = posixpath.basename(word), args[i + 1 :]
+            if tool in ("tee", "sponge"):
+                found += [a for a in rest if not a.startswith("-")]
+            elif tool == "dd":
+                found += [a[3:] for a in rest if a.startswith("of=")]
+            elif tool == "sort" and "-o" in rest[:-1]:
+                found.append(rest[rest.index("-o") + 1])
+            elif tool in ("cp", "install", "mv") and {"/dev/stdin", "-"} & set(rest):
+                found.append(rest[-1])
         return found
 
     def varies(self) -> bool:
@@ -349,7 +357,9 @@ class Flow:
                         return "it may be written to a script"
                     writes |= not fixed and not _is_stream(file)
             if name in ("mv", "cp", "ln", "install", "rename", "rsync"):
-                moves |= not _is_data(args[-1])
+                files = [a for a in command.rest() if not a.startswith("-")]
+                into_folder = files[-1:] and re.search(r"(?:^|/)\.?$", files[-1])
+                moves |= not all(_is_data(f) for f in (files[:-1] if into_folder else files[-1:]))
             if "exec" in args and not name and not all(_is_data(f) for f in command.files()):
                 return "it may be written to a script"
         if writes and (moves or self._runs_files()):
@@ -362,6 +372,8 @@ class Flow:
             if self._unknown(text):
                 return True
         for body in re.findall(r"\$\{([^}]*)\}?", self.text):
+            if "[" in body and "]" not in body:
+                return True  # ${A[${N}]}
             if body.startswith("{") or re.fullmatch(r"#?\w+", body):
                 continue
             if body.startswith("!") or body.endswith("@P"):
@@ -369,7 +381,7 @@ class Flow:
             index = re.match(r"#?\w+\[([^]]*)\]", body)
             if index and index[1] not in ("@", "*") and self._unknown(index[1]):
                 return True
-            part = re.match(r"\w+(?:\[[^]]*\])?:(?![-=+?])(.*)", body, re.DOTALL)
+            part = re.match(r"(?:\w+(?:\[[^]]*\])?|[@*]):(?![-=+?])(.*)", body, re.DOTALL)
             if part and self._unknown(part[1]):
                 return True
         for command in self.commands:
@@ -419,7 +431,7 @@ class Flow:
                 match = ASSIGNS.match(word.text)
                 if match and match[1] == name:
                     given = True
-                    if not re.fullmatch(r"-?\d*", word.text[match.end() :]):
+                    if not re.fullmatch(r"-?\d+", word.text[match.end() :]):
                         return False
         return given
 
@@ -427,7 +439,7 @@ class Flow:
         """Does the script run a file that isn't plainly one of the repository's scripts?"""
         for command in self.commands:
             name, args = command.name, command.args()
-            if name in (".", "source", "eval") or (
+            if name in (".", "source", "eval", "crontab", "at", "batch", "parallel", "ansible-playbook") or (
                 name == "chmod" and any("x" in a or "7" in a for a in command.rest()[:1])
             ):
                 return True

@@ -359,6 +359,8 @@ def test_a_checkout_with_inputs():
         (CHECKOUT + "      - run: git remote show origin\n", "a step runs 'git remote show origin'"),
         (CHECKOUT + "      - run: /usr/bin/git fetch\n", "a step runs 'git fetch'"),
         (CHECKOUT + "      - run: 'echo \"see #1\"; git fetch'\n", "a step runs 'git fetch'"),
+        (CHECKOUT + '      - run: |\n          echo "see #1"; git fetch\n', "a step runs 'git fetch'"),
+        (CHECKOUT + "      - run: $(which git) fetch\n", "a step runs '$(... git) ...'"),
         (CHECKOUT + "      - run: echo fetch origin | xargs git\n", "a step runs 'git'"),
         (CHECKOUT + "      - run: |\n          G='git -C sub'; $G fetch\n", "a step runs 'git -C sub''"),
         (CHECKOUT + "      - run: npx semantic-release\n", "a step runs 'semantic-release'"),

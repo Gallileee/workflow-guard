@@ -809,7 +809,7 @@ CHANGELOG.md.
 - `--fix` repairs WG001, WG004, WG006 and WG008. The other rules need a human decision (which
   permissions a job needs). It reads bash the way it is usually written, not all of it, and looks at one
   script at a time: a value written to a data file or passed to another program counts as text, whatever
-  that program does with it. A list of the actions that need the checkout's token can't be complete.
+  that program or a later step does with it. A list of the actions that need the checkout's token can't be complete.
 - The SARIF output isn't checked against the JSON schema in CI (it was checked by hand, see
   PROGRESS.md); the tests check the fields GitHub requires.
 - The comment style is a heuristic: a `#` after whitespace inside a quoted string counts as a

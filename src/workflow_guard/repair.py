@@ -576,6 +576,8 @@ def _git_with_remote(script: str) -> str:
     script = re.sub(r"(?m)^\s*#.*$", "", script)
     script = re.sub(r"(?<![\w./-])git(?![\w/-]|\.\w)", "\ngit", script)  # each on a line of its own
     before = ""
+    if re.search(r"\n?git[\"']?\)[\"']?[ \t]+[a-z-]", script):
+        return "$(... git) ..."
     for line in script.split("\n"):
         match = _GIT.match(line)
         if match is None:

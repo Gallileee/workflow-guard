@@ -181,10 +181,11 @@ class _Shell:
             elif c in " \t\r":
                 end_word()
                 i += 1
-            elif c in "<>()&|" and command.name == "[[" and "]]" not in command.args():
+            elif c in "<>()&|\n" and command.name == "[[" and "]]" not in command.args():
                 end_word()  # operators of the test, not of the shell
-                current().text += c
-                end_word()
+                if c != "\n":
+                    current().text += c
+                    end_word()
                 i += 1
             elif c == "\n":
                 end_word()
