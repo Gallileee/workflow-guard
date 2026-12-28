@@ -361,6 +361,8 @@ be read or parsed, or bad arguments.
 - Workflows are read with PyYAML's `compose`, which gives **nodes** with line and column numbers
   instead of plain dicts. That's what makes `file:line:column` possible, and it also avoids a
   classic YAML 1.1 trap: `yaml.safe_load` turns the key `on` into the boolean `True`.
+  libyaml does the parsing where PyYAML has it, except for texts it may read differently from
+  PyYAML's own parser (tabs, tags, explicit `?` keys and a few more: `compose.py`).
 - Each rule is a function `Workflow -> Iterator[Finding]` in `rules.py`, registered in `RULES`.
 - `${{ }}` expressions are **parsed**, not matched with regular expressions (`expressions.py`):
   a small lexer splits them into tokens, and property accesses become normalized paths, so
@@ -617,6 +619,7 @@ be read or parsed, or bad arguments.
 
 ```
 src/workflow_guard/
+  compose.py   text to YAML nodes: libyaml, or the Python parser where they may differ
   workflow.py  loading workflows and actions, node helpers, jobs/steps/triggers, inline ignores
   rules.py     the eight rules
   expressions.py  ${{ }} lexer and context paths (used by WG004 and WG005)

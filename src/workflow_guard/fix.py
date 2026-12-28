@@ -205,7 +205,7 @@ def pin_actions(
 
     ``gap`` is the whitespace written before a new ``# v4`` comment. By default it is the
     file's own habit (``comment_gap``), or ``fallback`` if the file has no end-of-line comments."""
-    wf = Workflow.parse(text, path)
+    wf = Workflow.parse(text, path, exact_marks=True)
     if gap is None:
         gap = comment_gap(text, fallback)
     result = FixResult(text)

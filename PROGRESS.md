@@ -1,5 +1,35 @@
 # Progress log
 
+## 2026-12-28: large files and the parser
+
+Profile of the corpus (654 files): 41% of the time is `jscript.py`, in 5 of the 589 repositories; 34% PyYAML's
+parser; the rest was mostly the same questions asked again.
+
+Done:
+- `compose.py`: libyaml parses, and PyYAML's own parser takes what the two may read differently (the list is
+  in the module). `--fix` cuts by position and always uses the Python parser. Without libyaml nothing changes.
+- A job's steps, the reason a step is reported, an expression and a file's resolved path are worked out once.
+  The time grew with the square of the steps in a job and of the jobs in a file; now it grows in step.
+- `jscript.py` compares paths by the names they differ in. Its work budget counts exactly as before.
+
+Measured (Windows, Python 3.12, alternating runs, medians):
+
+| | before | after |
+|---|---|---|
+| one `issue_comment` job, 800 checkouts | 2.03 s | 0.045 s |
+| the same, 100 checkouts | 39 ms | 6 ms |
+| 200 `issue_comment` jobs | 332 ms | 21 ms |
+| parsing the corpus | 7.5 s | 1.2 s |
+| checking the corpus | 25.0 s | 12.1 s |
+| this repository's 3 files, whole run | 212 ms | 194 ms |
+
+Checked: the corpus output is byte for byte the same, also with every file under three other triggers (3,924
+checks) and the pins `--fix` writes. 14 million random texts, 3.1 million of which libyaml was trusted with:
+no difference in nodes, lines or columns. The first versions of the list missed five cases, all found that way.
+
+Not faster: a start (about 0.2 s) is Python, PyYAML and the modules. Scripts that use up the evaluator's budget
+still take over a second each; a smaller budget would change findings.
+
 ## 2026-12-27: a faster start
 
 Done: `fix.py` imports `urllib.request` only when `--fix` asks GitHub for a commit. It loaded

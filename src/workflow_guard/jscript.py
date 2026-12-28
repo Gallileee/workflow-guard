@@ -69,7 +69,7 @@ import math
 import operator
 import posixpath
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
@@ -1035,14 +1035,17 @@ class _Env:
         so a later throw that doesn't say what it throws is UNKNOWN, never an old error."""
         return self.throwing(UNKNOWN), self.reason
 
-    def key(self, value: object = None) -> tuple:
+    def key(self, value: object = None, same: Set[str | _Cell] = frozenset()) -> tuple:
         """The state (and ``value``), the same for equal ones: also which names see the same object,
-        not only equal ones."""
+        not only equal ones. ``same``: names left out, because every env compared agrees on them."""
         # (envs compared are at the same place in the text, where ``scope`` is the same)
         seen: dict[int, int] = {}
-        names = self.names
-        cells = sorted([(0, k) if isinstance(k, str) else (k.number, "") for k in names])
-        by_number = {(0, k) if isinstance(k, str) else (k.number, ""): v for k, v in names.items()}
+        by_number = {
+            (0, k) if isinstance(k, str) else (k.number, ""): v
+            for k, v in self.names.items()
+            if k not in same
+        }
+        cells = sorted(by_number)
         return (
             tuple(cells),
             tuple([_shape(by_number[c], seen) for c in cells]),
@@ -1060,7 +1063,7 @@ def _shape(value: object, seen: dict[int, int]) -> object:
     kind = type(value)
     if kind is str:
         return value
-    if kind not in (dict, list, _Context, _Partial, _Collection, _Promise, _Args):
+    if kind not in _HOLDERS:
         return (kind, repr(value) if kind is float else value)
     if (n := seen.get(id(value))) is not None:
         return n
@@ -2402,6 +2405,11 @@ def _inside(value: object) -> list[object]:
     return []
 
 
+_HOLDERS = frozenset({dict, list, _Context, _Partial, _Collection, _Promise, _Args})
+"""The types of the values that hold others (see ``_inside``)."""
+_REACHING = _HOLDERS | {_Fn}
+
+
 # --- code that isn't followed -----------------------------------------------------------------------
 
 # An unknown value may be an object or a function of the script that was read with an unknown key,
@@ -2788,20 +2796,22 @@ def _leave(env: _Env, scope: dict[str, _Cell], mark: int, value: object = None) 
     own -= set(scope.values())
     if not own:
         return replace(env, scope=scope)
-    todo = [v for c, v in env.names.items() if c not in own] + [value, env.reason]
+    todo = [v for c, v in env.names.items() if type(v) in _REACHING and c not in own] + [value, env.reason]
     seen: set[int] = set()
-    looked = len(todo)
+    looked = len(env.names) - len(own) + 2
     while todo:
         v = todo.pop()
-        if id(v) in seen:
+        kind = type(v)
+        if kind not in _REACHING or id(v) in seen:
             continue
         seen.add(id(v))
-        todo += (held := _inside(v))
-        looked += len(held)
-        if isinstance(v, _Fn):
-            kept = own & set(v.scope.values())
+        if kind is _Fn:
+            kept = own.intersection(v.scope.values())
             own -= kept
             todo += [env.names[c] for c in kept]
+        else:
+            todo += (held := _inside(v))
+            looked += len(held)
     _spend(looked >> 4)
     return replace(env, names={c: v for c, v in env.names.items() if c not in own}, scope=scope)
 
@@ -3776,12 +3786,25 @@ def _exit(node: _Node, env: _Env) -> list[_End] | None:
     return ends
 
 
+_MISSING = object()
+
+
 def _dedupe(ends: list[_End]) -> list[_End]:
     if len(ends) < 2:
         return list(ends)  # nothing to compare (the most common case, and keys are slow)
+    # Most names hold the very same value on each path: only the others can tell two apart. (Not
+    # so for objects: a second name may see the same one on one path and a copy on another.)
+    same: dict[str, set[str | _Cell]] = {}  # for the paths that end the same way
+    first: dict[str, dict[str | _Cell, object]] = {}
+    for end in ends:
+        names = end.env.names
+        if (known := first.setdefault(end.kind, names)) is not names:
+            same[end.kind] = {n for n in same[end.kind] if names.get(n, _MISSING) is known[n]}
+        elif end.kind not in same:
+            same[end.kind] = {n for n, value in names.items() if type(value) not in _HOLDERS}
     seen, out = set(), []
     for end in ends:
-        key = (end.kind, end.env.key(end.value))
+        key = (end.kind, end.env.key(end.value, same[end.kind]))
         if key not in seen:
             seen.add(key)
             out.append(end)

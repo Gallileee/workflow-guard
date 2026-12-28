@@ -31,6 +31,7 @@ import json
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 from .expressions import ExpressionError, Token, find_expressions, tokenize
 
@@ -204,6 +205,7 @@ def _number(text: str) -> float:
         raise ExpressionError(f"bad number {text!r}") from err
 
 
+@lru_cache(maxsize=2048)  # an ``if:`` is evaluated for every run it may be part of
 def parse(text: str) -> Node:
     """Parse the inside of ``${{ }}`` (or a bare ``if:``). Raises ``ExpressionError``."""
     return _Parser(tokenize(text)).parse()
