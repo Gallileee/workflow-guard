@@ -41,7 +41,7 @@ from .expressions import (
     matches,
 )
 from .model import Severity
-from .project import call_site, file_key
+from .project import call_site
 from .workflow import Step, Workflow, get, items, scalar
 from .writes import ENV, OUTPUT, PATH, assignments, github_script_calls, shell_writes
 
@@ -204,7 +204,7 @@ class Tracker:
         ``stack``: files being walked further up, to stop at a loop of calls."""
         self.wf = wf
         self._inputs = wf.input_taints if inputs is _CALLER else inputs
-        self._stack = stack | {file_key(wf.path)}
+        self._stack = stack | {wf.key}
         self._jobs = {job_id.lower(): (job_id, job) for job_id, job in wf.jobs()}
         self._walked: dict[str, tuple[list[TrackedStep], dict[str, Taint]]] = {}
         self._walking: set[str] = set()
@@ -324,7 +324,7 @@ class Tracker:
         scope = Scope()
         self._apply_env(get(self.wf.root, "env"), scope, "workflow")
         self._apply_env(get(job, "env"), scope, f"job '{job_id}'")
-        steps = [s for s in self.wf.steps() if s.job_id == job_id]
+        steps = self.wf.job_steps(job_id)
         tracked, final = self._walk_steps(steps, scope, f"job '{job_id}'")
         outputs: dict[str, Taint] = {}
         for name, value in items(get(job, "outputs")):
@@ -373,7 +373,7 @@ class Tracker:
             return {}
         uses = scalar(get(node, "uses"))
         callee = project.local_action(self.wf, uses) if step else project.reusable_workflow(self.wf, uses)
-        if callee is None or file_key(callee.path) in self._stack:
+        if callee is None or callee.key in self._stack:
             return {}
         inputs = self.with_taints(get(node, "with"), scope, where)
         return Tracker(callee, inputs, self._stack).outputs()

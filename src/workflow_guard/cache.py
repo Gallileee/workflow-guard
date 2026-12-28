@@ -14,14 +14,13 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Callable, Iterator
-from pathlib import Path
 
 from yaml.nodes import Node, SequenceNode
 
 from .conditions import EVENT_NAME, UNKNOWN, evaluate, parse, text_value, truthy
 from .expressions import ExpressionError, find_expressions
 from .scripts import action_name
-from .workflow import Step, Workflow, get, items, repo_root, scalar
+from .workflow import Step, Workflow, get, items, scalar
 
 Lookup = Callable[[tuple[str, ...]], object]
 
@@ -198,7 +197,7 @@ def _without_expressions(text: str) -> str:
 def _go_module(wf: Workflow, step: Step) -> bool:
     """setup-go finds something to cache by: go.mod or go.sum at the root, or the file it is told.
     True when the repository itself isn't there to look at (only its workflows)."""
-    root = repo_root(Path(wf.path))
+    root = wf.repo
     if root is None or not (root / ".git").exists() or step.with_value("cache-dependency-path"):
         return True
     return any((root / name).is_file() for name in ("go.mod", "go.sum"))

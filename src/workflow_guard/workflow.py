@@ -10,6 +10,7 @@ key ``on`` as the boolean ``True``. Node keys stay the plain string ``"on"``.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -75,6 +76,15 @@ def repo_root(path: Path) -> Path | None:
         if folder.name == ".github":
             return folder.parent
     return None
+
+
+def file_key(path: str | Path) -> str:
+    """A file's identity: its resolved path, case-folded where the file system ignores case."""
+    try:
+        path = Path(path).resolve()
+    except ValueError:  # a NUL or half a character in a `uses: ./...`: no file has that name
+        pass
+    return os.path.normcase(str(path))
 
 
 _MAX_ALIASED = 100_000
@@ -185,9 +195,14 @@ class Workflow:
         return cls(path, root, text.splitlines(), kind)
 
     @cached_property
-    def _repo(self) -> str | None:
-        root = repo_root(Path(self.path))
-        return str(root) if root is not None else None
+    def repo(self) -> Path | None:
+        """The root of its repository (see ``repo_root``), asked of the file system once."""
+        return repo_root(Path(self.path))
+
+    @cached_property
+    def key(self) -> str:
+        """The file's identity (see ``file_key``), asked of the file system once."""
+        return file_key(self.path)
 
     @property
     def is_action(self) -> bool:
@@ -224,12 +239,28 @@ class Workflow:
 
     def steps(self) -> Iterator[Step]:
         """Steps of every job, or of a composite action (``runs.steps``)."""
-        repo = self._repo
+        repo = str(self.repo) if self.repo is not None else None
         if self.is_action:
             yield from self._step_list(ACTION_JOB, get(get(self.root, "runs"), "steps"), repo)
             return
         for job_id, job in self.jobs():
             yield from self._step_list(job_id, get(job, "steps"), repo)
+
+    @cached_property
+    def job(self) -> dict[str, MappingNode]:
+        """Each job by its id."""
+        return dict(self.jobs())
+
+    @cached_property
+    def _steps_by_job(self) -> dict[str, list[Step]]:
+        found: dict[str, list[Step]] = {}
+        for step in self.steps():
+            found.setdefault(step.job_id, []).append(step)
+        return found
+
+    def job_steps(self, job_id: str) -> list[Step]:
+        """The steps of one job (don't change the list: it's worked out once)."""
+        return self._steps_by_job.get(job_id, [])
 
     @staticmethod
     def _step_list(job_id: str, seq: Node | None, repo: str | None) -> Iterator[Step]:

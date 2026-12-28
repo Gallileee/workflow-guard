@@ -4,13 +4,16 @@ output can't show."""
 import io
 import json
 import os
+import sys
 
 import pytest
 
 from workflow_guard import cli
 from workflow_guard.cli import run
 from workflow_guard.model import Finding, Severity
+from workflow_guard.rules import check
 from workflow_guard.sarif import to_sarif
+from workflow_guard.workflow import Workflow
 
 HEAD = "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
 SURROGATE = HEAD + '      - uses: "x/y@\\ud800"\n'
@@ -258,3 +261,33 @@ jobs:
     repo_with(tmp_path, monkeypatch, a=text)
     out = call()[1]
     assert "WG009 [high]" in out and "WG005" not in out
+
+
+CHECKOUT = "      - uses: actions/checkout@v4\n        with:\n          ref: refs/pull/1/head\n"
+JOB = "  j{}:\n    runs-on: x\n    steps:\n      - run: echo\n" + CHECKOUT
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda n: "on: issue_comment\n" + HEAD.split("\n", 1)[1] + CHECKOUT * n,
+        lambda n: "on: issue_comment\njobs:\n" + "".join(JOB.format(i) for i in range(n)),
+    ],
+    ids=["steps", "jobs"],
+)
+def test_twice_as_many_steps_or_jobs_are_twice_the_work(build):
+    """Every reported step used to ask about all others again: 3,000 of them took 25 seconds.
+    (Function calls are counted: time would depend on the machine.)"""
+
+    def work(n):
+        wf, calls = Workflow.parse(build(n)), []
+        sys.setprofile(lambda _frame, event, _arg: calls.append(1) if event == "call" else None)
+        try:
+            found = check(wf)
+        finally:
+            sys.setprofile(None)
+        assert len([f for f in found if f.rule_id == "WG010"]) == n
+        return len(calls)
+
+    work(5)  # fills the caches that don't depend on the file
+    assert work(160) < 2.3 * work(80)

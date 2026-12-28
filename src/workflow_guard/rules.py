@@ -47,7 +47,6 @@ from .expressions import (
     matches,
 )
 from .model import Finding, Severity
-from .project import repo_root
 from .scripts import scripts
 from .shell import always_fails, api_fails, script_outputs
 from .taint import INPUT, OUTSIDER, TOJSON, Taint, Tracker
@@ -396,7 +395,7 @@ def _keeps_forks_out(node: Node | None, profile: str) -> bool:
 def _job_keeps_forks_out(wf: Workflow, job_id: str, profile: str, seen: frozenset[str] = frozenset()) -> bool:
     """The job never runs for a fork: its ``if:`` keeps forks out, or a job it needs does (and
     this job's ``if:`` doesn't run it anyway with ``always()`` and the like)."""
-    job = dict(wf.jobs()).get(job_id)
+    job = wf.job.get(job_id)
     if job is None or job_id in seen:
         return False
     if _keeps_forks_out(job, profile):
@@ -461,7 +460,7 @@ def _fork_if_note(node: Node | None, subject: str, profile: str) -> str:
 def _fork_note(wf: Workflow, step: Step, profile: str) -> str:
     """Why the guards around ``step`` don't keep forks out: a weak ``if:`` (the step's, the
     job's, a needed job's), or a needed job that does but this job runs anyway (``always()``)."""
-    jobs = dict(wf.jobs())
+    jobs = wf.job
     job = jobs.get(step.job_id)
     for node, subject in ((step.node, "its 'if:'"), (job, "the job's 'if:'")):
         if note := _fork_if_note(node, subject, profile):
@@ -637,13 +636,13 @@ def _fork_runs(wf: Workflow) -> str | None:
         names = [n.value for n in listed.value if isinstance(n, ScalarNode)]
     else:
         names = [listed.value] if isinstance(listed, ScalarNode) else []
-    root = repo_root(Path(wf.path))
+    root = wf.repo
     if wf.project is None or root is None or not names:
         return _FORK_RUN
     known = {
         _workflow_name(other, root): other
         for other in wf.project.files.values()
-        if not other.is_action and repo_root(Path(other.path)) == root
+        if not other.is_action and other.repo == root
     }
     reasons = []
     for name in names:
@@ -688,7 +687,7 @@ def workflow_run(wf: Workflow) -> Iterator[Finding]:
     if (why := _fork_runs(wf)) is None:
         return
     why += _branch_filter_note(wf)
-    jobs = dict(wf.jobs())
+    jobs = wf.job
     for job_id, job_steps in groupby(wf.steps(), key=lambda step: step.job_id):
         steps = list(job_steps)
         for i, step in enumerate(steps):
@@ -1023,10 +1022,6 @@ def _permission_check(step: Step) -> str | None:
     return _FAILS if fails and not _continues(step) else _REPORTS
 
 
-def _job_steps(wf: Workflow, job_id: str) -> list[Step]:
-    return [step for step in wf.steps() if step.job_id == job_id]
-
-
 @dataclass(frozen=True)
 class _Stop:
     """A step that fails unless the commenter may write."""
@@ -1044,10 +1039,11 @@ def _stops(wf: Workflow, job_id: str) -> list[_Stop]:
     one that fails on the answer of a step before it that only reports (its ``if:`` is about
     that answer, so it always runs when it should), or a script that checks who commented and
     exits for everyone who can't write."""
-    steps = _job_steps(wf, job_id)
+    steps = wf.job_steps(job_id)
     stops = []
+    answers: list[Step] = []  # of the steps before
     for i, step in enumerate(steps):
-        if _denies(step, [s for s in steps[:i] if _is_answer(s)]):
+        if _denies(step, answers):
             stops.append(_Stop(i, step, True))
         elif (
             _permission_check(step) == _FAILS
@@ -1055,6 +1051,8 @@ def _stops(wf: Workflow, job_id: str) -> list[_Stop]:
             or (_permission_check(step) is None and _js_stops(step))
         ):
             stops.append(_Stop(i, step, _always_runs(step)))
+        if _is_answer(step):
+            answers.append(step)
     return stops
 
 
@@ -1117,7 +1115,7 @@ def _always_runs(step: Step) -> bool:
 def _shell(wf: Workflow, step: Step) -> str | None:
     """The shell a ``run:`` step uses: its ``shell:``, the job's or workflow's
     ``defaults.run.shell``, else bash (pwsh on a Windows runner, None when unknown)."""
-    job = dict(wf.jobs()).get(step.job_id)
+    job = wf.job.get(step.job_id)
     for node in (step.node, get(get(job, "defaults"), "run"), get(get(wf.root, "defaults"), "run")):
         shell = scalar(get(node, "shell"))
         if shell:
@@ -1142,7 +1140,7 @@ def _shell_inputs(
     script = scalar(get(step.node, "run"))
     if not script or _shell(wf, step) not in ("bash", "sh"):
         return None
-    job = dict(wf.jobs()).get(step.job_id)
+    job = wf.job.get(step.job_id)
     env: dict[str, str] = {}
     for node in (wf.root, job, step.node):
         env.update(
@@ -1212,10 +1210,11 @@ def _denies(step: Step, answers: list[Step]) -> bool:
         return False
 
 
+@_per_job
 def _answers(wf: Workflow, job_id: str) -> list[Step]:
     """The job's steps that ask for the commenter's permission but don't fail on a no, and the
     scripts that look at who commented and write the answer to ``$GITHUB_OUTPUT``."""
-    return [step for step in _job_steps(wf, job_id) if _is_answer(step)]
+    return [step for step in wf.job_steps(job_id) if _is_answer(step)]
 
 
 @lru_cache(maxsize=4096)
@@ -1230,7 +1229,7 @@ def _askers(wf: Workflow, job_id: str) -> list[Step]:
     that report who commented."""
     return [
         step
-        for step in _job_steps(wf, job_id)
+        for step in wf.job_steps(job_id)
         if _permission_check(step) is not None or _script_answers(step) is not None
     ]
 
@@ -1427,7 +1426,7 @@ def _silent_ids(wf: Workflow, job_id: str) -> set[str]:
     return _step_ids(
         [
             step
-            for step in _job_steps(wf, job_id)
+            for step in wf.job_steps(job_id)
             if _commenter_gate(step.node)[0] or _answer_gate(step.node, answers)[0]
         ]
     )
@@ -1437,7 +1436,7 @@ def _answer_outputs(wf: Workflow, job_id: str) -> dict[str, str]:
     """The job's outputs (names in lower case) that carry a permission step's answer, or the
     output of a step that never runs for a stranger, with their values as written."""
     ids = _step_ids(_askers(wf, job_id)) | _silent_ids(wf, job_id)
-    outputs = get(dict(wf.jobs()).get(job_id), "outputs")
+    outputs = get(wf.job.get(job_id), "outputs")
     return {
         key.lower(): value.value
         for key, value in items(outputs)
@@ -1526,7 +1525,7 @@ def _needed_results(wf: Workflow, job_id: str, seen: frozenset[str] = frozenset(
     don't succeed for them (see ``_stranger_result``). A needed job with a stop that may be
     skipped counts as failing when this job's ``if:`` has the stop's condition, read through
     the needed job's outputs: when the stop is skipped, this job is skipped too."""
-    job = dict(wf.jobs()).get(job_id)
+    job = wf.job.get(job_id)
     results = {}
     for name in _needs(job):
         result = _stranger_result(wf, name, seen | {job_id})
@@ -1545,7 +1544,7 @@ def _covers_through(wf: Workflow, stop: _Stop, name: str, job: Node | None) -> b
     if stop.sure or tree is None or has is None:
         return False
     carried = {}
-    for key, value in items(get(dict(wf.jobs()).get(name), "outputs")):
+    for key, value in items(get(wf.job.get(name), "outputs")):
         text = value.value.strip() if isinstance(value, ScalarNode) else ""
         exprs = list(find_expressions(text))
         if len(exprs) == 1 and exprs[0].start == 0 and exprs[0].end == len(text):  # exactly ${{ x }}
@@ -1599,7 +1598,7 @@ def _job_checks_commenter(wf: Workflow, job_id: str, seen: frozenset[str] = froz
     job it ``needs:`` so that it's false for a no, or a job it needs (directly or further up)
     checks or has a step that fails on a no, and this job's ``if:`` doesn't run it anyway
     (``always()``, ``failure()``, ``!cancelled()``...) when that job fails or is skipped."""
-    job = dict(wf.jobs()).get(job_id)
+    job = wf.job.get(job_id)
     if job is None or job_id in seen:
         return False
     if _commenter_gate(job)[0]:
@@ -1612,7 +1611,7 @@ def _job_checks_commenter(wf: Workflow, job_id: str, seen: frozenset[str] = froz
 
 def _needed_jobs(wf: Workflow, job_id: str) -> list[str]:
     """Every job ``job_id`` needs, directly or further up, nearest first."""
-    jobs = dict(wf.jobs())
+    jobs = wf.job
     found: list[str] = []
     queue = _needs(jobs.get(job_id))
     while queue:
@@ -1647,6 +1646,23 @@ def _uses_secrets(node: Node, skip: tuple[Node, ...] = ()) -> set[str]:
     }
 
 
+@_per_job
+def _failed_try(wf: Workflow, job_id: str) -> str:
+    """For ``_why_open``: a script of the job, or of one it needs, that means to stop a commenter
+    but lets some through ("" if there is none)."""
+    for name in (job_id, *_needed_jobs(wf, job_id)):
+        for step in wf.job_steps(name):
+            script = scalar(get(step.node, "run")) or ""
+            tries = _permission_check(step) is None and _ALWAYS_FAILS.search(script)
+            passing = _shell_check(wf, step) if tries else None  # a script that tries to stop someone
+            if passing:
+                where = "" if name == job_id else f" in job '{name}', which it needs,"
+                line = step.node.start_mark.line + 1
+                who = _who(passing, _shell_inputs(wf, step, (ASSOCIATION,)) is not None)
+                return f" (the script at line {line}{where} looks at who commented but still lets {who})"
+    return ""
+
+
 def _why_open(
     wf: Workflow,
     job_id: str,
@@ -1674,7 +1690,7 @@ def _why_open(
         else:
             late = "the steps that use secrets run before it"
         return f" (the step at line {line} fails unless the commenter may write, but {late})"
-    jobs = dict(wf.jobs())
+    jobs = wf.job
     job = jobs.get(job_id)
     results = _needed_results(wf, job_id)
     functions = _runs_anyway(job, results, wf) if results else ()
@@ -1694,16 +1710,8 @@ def _why_open(
         note = _weak_note(jobs[name], f"the 'if:' of job '{name}', which it needs,")
         if note:
             return note
-    for name in (job_id, *needed):
-        for step in _job_steps(wf, name):
-            script = scalar(get(step.node, "run")) or ""
-            tries = _permission_check(step) is None and _ALWAYS_FAILS.search(script)
-            passing = _shell_check(wf, step) if tries else None  # a script that tries to stop someone
-            if passing:
-                where = "" if name == job_id else f" in job '{name}', which it needs,"
-                line = step.node.start_mark.line + 1
-                who = _who(passing, _shell_inputs(wf, step, (ASSOCIATION,)) is not None)
-                return f" (the script at line {line}{where} looks at who commented but still lets {who})"
+    if note := _failed_try(wf, job_id):
+        return note
     for name in (job_id, *needed):
         steps = _answers(wf, name)
         if not steps:
@@ -1745,7 +1753,7 @@ def comment_commands(wf: Workflow) -> Iterator[Finding]:
     for job_id, job in wf.jobs():
         if _job_checks_commenter(wf, job_id):
             continue
-        steps = _job_steps(wf, job_id)
+        steps = wf.job_steps(job_id)
         stops = _stops(wf, job_id)
         stop_ids = {id(stop.step.node) for stop in stops}
         # A step after a stop that covers it only runs for people who may write, unless its
@@ -1845,8 +1853,8 @@ def _low_trust_job(wf: Workflow, job_id: str) -> str | None:
 
 def _runs_outside_code(wf: Workflow, job_id: str, event: str) -> bool:
     """A step of the job checks out the outsider's commit (see WG005, WG009 and WG010)."""
-    job = dict(wf.jobs()).get(job_id)
-    for step in _job_steps(wf, job_id):
+    job = wf.job.get(job_id)
+    for step in wf.job_steps(job_id):
         ref = step.with_value("ref") or "" if (step.uses or "").startswith("actions/checkout@") else ""
         run = scalar(get(step.node, "run")) or ""
         scopes = (wf.root, job, step.node)
@@ -1895,10 +1903,10 @@ def _cached_builds(
 ) -> Iterator[tuple[int, Step, str]]:
     """The job's steps that restore a cache in this run (position, step, action), up to and
     including position ``before``."""
-    job = dict(wf.jobs()).get(job_id)
+    job = wf.job.get(job_id)
     if (scalar(_cache_mode(wf, job)) or "") in cache.NO_RESTORE or not cache.may_run(job, lookup):
         return
-    for i, step in enumerate(_job_steps(wf, job_id)):
+    for i, step in enumerate(wf.job_steps(job_id)):
         if before is not None and i > before:
             return
         if cache.may_run(step.node, lookup) and (action := cache.restores(wf, step, lookup)):
@@ -1913,7 +1921,7 @@ def _released_caches(wf: Workflow) -> Iterator[Finding]:
         for job_id, job in wf.jobs():
             if not cache.may_run(job, lookup):
                 continue
-            steps = _job_steps(wf, job_id)
+            steps = wf.job_steps(job_id)
             published = [
                 (i, how)
                 for i, step in enumerate(steps)
@@ -1927,7 +1935,7 @@ def _released_caches(wf: Workflow) -> Iterator[Finding]:
             for name in _needed_jobs(wf, job_id) if downloads else ():
                 uploads = [
                     i
-                    for i, s in enumerate(_job_steps(wf, name))
+                    for i, s in enumerate(wf.job_steps(name))
                     if (up := cache.artifact(s, "actions/upload-artifact"))
                     and any(cache.same_artifact(up, down) for down in downloads)
                 ]

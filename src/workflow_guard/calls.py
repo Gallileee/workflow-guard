@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 from yaml.nodes import MappingNode, Node
 
-from .project import Project, call_site, file_key
+from .project import Project, call_site
 from .taint import Scope, Taint, Tracker, merge_callers
 from .workflow import Workflow, get, scalar
 
@@ -53,12 +53,12 @@ def local_calls(workflows: Sequence[Workflow], project: Project | None = None) -
         for job_id, job in wf.jobs():
             if (callee := project.reusable_workflow(wf, scalar(get(job, "uses")))) is not None:
                 call = Call(wf, f"{wf.path} (job '{job_id}')", get(job, "with"))
-                calls.setdefault(file_key(callee.path), []).append(call)
+                calls.setdefault(callee.key, []).append(call)
         for step in wf.steps():
             uses = get(step.node, "uses")
             if (callee := project.local_action(wf, scalar(uses))) is not None:
                 call = Call(wf, call_site(wf, uses), get(step.node, "with"), step.node)
-                calls.setdefault(file_key(callee.path), []).append(call)
+                calls.setdefault(callee.key, []).append(call)
     return calls
 
 
@@ -83,7 +83,7 @@ def link_local_calls(workflows: Sequence[Workflow]) -> None:
         passed: dict[str, list[Taint]] = {}
         try:
             for call in calls[key]:
-                link(file_key(call.caller.path))
+                link(call.caller.key)
                 tracker = Tracker(call.caller)
                 scope = _scope_of(tracker, call.step)
                 for name, taint in tracker.with_taints(call.with_node, scope, call.where).items():

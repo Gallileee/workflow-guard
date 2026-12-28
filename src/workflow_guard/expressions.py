@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 WILDCARD = "*"
 """A path segment standing for any array element (``[0]``, ``.*``, ``[*]``)."""
@@ -135,6 +136,11 @@ _LITERALS = frozenset({"true", "false", "null"})
 
 def context_paths(text: str) -> list[ContextPath]:
     """Property accesses in one expression (the text between ``${{`` and ``}}``)."""
+    return list(_context_paths(text))
+
+
+@lru_cache(maxsize=2048)  # the rules ask about the same expression again and again
+def _context_paths(text: str) -> tuple[ContextPath, ...]:
     tokens = tokenize(text)
     paths: list[ContextPath] = []
     calls: list[str | None] = []  # one entry per open "(": the function's name, or None
@@ -158,7 +164,7 @@ def context_paths(text: str) -> list[ContextPath]:
             paths.append(ContextPath(segments, function))
         else:
             i += 1
-    return paths
+    return tuple(paths)
 
 
 def _after_dot(tokens: Sequence[Token], i: int) -> bool:
