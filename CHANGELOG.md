@@ -4,7 +4,26 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## v0.50.0 — One bad file no longer stops the check, and `--explain`
+## v0.51.0 — `--fix` repairs scripts and checkouts
+
+`--fix` could only pin actions. Now it also repairs the findings that have a mechanical fix:
+
+- **WG004 and WG008.** The `${{ }}` moves from the script to the step's `env:`, and the script reads the
+  variable, with the quotes its place needs: `"v${{ x }}a"` becomes `"v${X}a"`, `'{"t": "${{ x }}"}'` becomes
+  `'{"t": "'"$X"'"}'`. For bash and sh in `run:`, and for `actions/github-script`.
+- **WG006.** `persist-credentials: false`, if the job's token can't write to the repository and no step
+  in sight needs it for git.
+- **`--diff`** prints the changes, writes nothing, and exits with 1 if there are any.
+
+What isn't certain stays, with the reason: a value that could still run as code (`eval`, `ssh`, `bash -c`,
+`sed`, a calculation, a script written to a file), one that is kept in a variable or a file while the
+script runs text it puts together, one that may be several arguments, PowerShell, a token a step may need.
+
+`--ignore A --ignore B` now ignores both; the last one used to win.
+
+`--fix` changes more than before. For pins only: `--fix --ignore WG004,WG006,WG008`.
+
+## v0.50.0 — One bad file no longer stops the check, and `--explain` (2026-12-24)
 
 ### One bad file no longer stops the check
 

@@ -261,7 +261,8 @@ workflow-guard --write-baseline         # accept today's findings (see Baseline)
 workflow-guard --baseline FILE          # report only what isn't in FILE
 workflow-guard --explain WG004          # what a rule finds, an example and its fix (no id: the list)
 workflow-guard --list-rules
-workflow-guard --fix                    # pin actions to commit SHAs (rewrites the files)
+workflow-guard --fix                    # repair WG001, WG004, WG006 and WG008 (rewrites the files)
+workflow-guard --diff                   # show what --fix would change, write nothing
 ```
 
 Example (from a real repository):
@@ -277,9 +278,57 @@ To accept a finding on one line, add a comment there:
 - uses: actions/checkout@v4  # workflow-guard: ignore[WG001, WG006]
 ```
 
+### Repairing findings: `--fix`
+
+`workflow-guard --fix` repairs four of the rules in place; `--diff` prints the same changes and writes
+nothing (exit code 1 if there are any). `--ignore` leaves rules out: `--fix --ignore WG001` needs no network.
+
+| Rule | What `--fix` does |
+|------|-------------------|
+| WG001 | pins the action to the commit of its tag (see [Pinning](#pinning-actions-automatically)) |
+| WG004, WG008 | moves the `${{ }}` from the script to the step's `env:` and reads the variable |
+| WG006 | adds `persist-credentials: false` |
+
+```diff
+       - name: Tell the chat
++        env:
++          PULL_REQUEST_TITLE: ${{ github.event.pull_request.title }}
++          SECRET_CHAT_TOKEN: ${{ secrets.CHAT_TOKEN }}
+         run: |
+-          curl -H "Authorization: Bearer ${{ secrets.CHAT_TOKEN }}" \
+-            -d '{"text": "New: ${{ github.event.pull_request.title }}"}' https://chat.example.com
++          curl -H "Authorization: Bearer $SECRET_CHAT_TOKEN" \
++            -d '{"text": "New: '"$PULL_REQUEST_TITLE"'"}' https://chat.example.com
+```
+
+The quotes depend on where the value stands: plain, in `"..."`, in `'...'`, in a heredoc, inside
+`$(...)`. In `actions/github-script`, `'${{ x }}'` becomes `process.env.X` and `${{ toJSON(x) }}`
+becomes `JSON.parse(process.env.X)`. A finding is left alone, and the reason printed, when
+
+- **the value could still run as code**: in `eval`, `ssh`, `bash -c`, `sed`, `make`, a calculation
+  (`$((X + 1))` runs the command in `a[$(command)]`), text piped into a shell, or a file that isn't
+  plainly data. A value that is only passed to a command, as in `curl -d "$X"`, is judged by that command.
+  One that is kept (in a variable, a file, a function's arguments, a loop) moves only if nothing in the
+  script runs text that isn't written there word for word;
+- **the script would change its meaning**: an input without quotes that may be several arguments
+  (`npm test ${{ inputs.args }}`) or a pattern for file names, a `for` list, an array, a pattern after `=~`, a heredoc with a
+  quoted delimiter, `$((...))`, backquotes;
+- **the shell isn't known to be bash or sh**: PowerShell steps, and runners that may be Windows;
+- **the checkout's token may be needed** (WG006): `permissions:` missing or with `contents: write`, a
+  `token:`, `submodules:` or `sparse-checkout:` input, a step with `git push`, `git fetch` or the like,
+  a local action, or one known to push.
+
+A new variable gets a name that tools don't read. It is `SECRET_GH_TOKEN` rather than `GH_TOKEN`, because
+`gh auth login` refuses to run when that one is set, and `IN_PATH` rather than `PATH`. Everything else
+in the file stays as it was, and the result is parsed again: it has to be the old workflow plus exactly
+these changes, or nothing is written.
+
+Read the diff before you commit it. What a script of yours or an action does with a value isn't visible
+here, and in a private repository an action that fetches with the checkout's token needs that token.
+
 ### Pinning actions automatically
 
-`--fix` looks up the commit each tag or branch points to right now and rewrites the line:
+For WG001, `--fix` looks up the commit each tag or branch points to right now and rewrites the line:
 
 ```diff
 -      - uses: actions/checkout@v7
@@ -635,7 +684,10 @@ src/workflow_guard/
   writes.py    what a script or github-script writes to $GITHUB_OUTPUT / ENV / PATH
   scripts.py   where a step's script text is: run:, github-script, actions that run an input
   config.py    .github/workflow-guard.yml: finding, reading and checking the settings file
-  fix.py       --fix: GitHubResolver (API lookups), pin_actions (text edits), comment style
+  fix.py       --fix for WG001: GitHubResolver (API lookups), pin_actions (text edits), comment style
+  repair.py    --fix for WG004, WG006, WG008: names, edits in the YAML text, checking the result
+  quoting.py   where a ${{ }} stands in a bash script or a github-script, and how a variable goes there
+  flow.py      whether a value in a bash variable can still run as code
   sarif.py     --format sarif: rules, results, fingerprints, notifications
   annotations.py --format github: workflow commands, with GitHub's escaping
   explain.py   --explain: the examples, and the README's rule table
@@ -646,6 +698,8 @@ action.yml     the composite GitHub Action
 scripts/release_check.py  the Release check workflow's script (versions, tags, releases, changelog)
 scripts/differential.py   random github-scripts run in Node (differential.js) and in jscript.py:
                where the two differ
+scripts/differential_fix.py  random bash and github-scripts run before and after --fix, with harmless
+               and with hostile values
 scripts/release_notes.py  CHANGELOG.md <-> GitHub Release notes (notes, title, sync)
 .pre-commit-hooks.yaml  the pre-commit hook
 tests/         pytest: rules, CLI, SARIF, annotations, action.yml and the hook, and --fix
@@ -658,6 +712,7 @@ tests/         pytest: rules, CLI, SARIF, annotations, action.yml and the hook, 
 ```bash
 pytest -q                                   # with Node on the PATH it also runs 1,500 random scripts
 python scripts/differential.py --seed 7     # 20,000 more, by hand (a few minutes)
+python scripts/differential_fix.py --count 3000   # scripts before and after --fix, in bash
 ruff check . && ruff format --check .
 ```
 
@@ -751,7 +806,10 @@ CHANGELOG.md.
   counts as no cache.
 - WG001 doesn't check that a SHA really belongs to the repository's tag (a SHA from a fork works
   on GitHub too).
-- `--fix` only fixes WG001. The other rules need a human decision (which permissions a job needs).
+- `--fix` repairs WG001, WG004, WG006 and WG008. The other rules need a human decision (which
+  permissions a job needs). It reads bash the way it is usually written, not all of it, and looks at one
+  script at a time: a value written to a data file or passed to another program counts as text, whatever
+  that program or a later step does with it. A list of the actions that need the checkout's token can't be complete.
 - The SARIF output isn't checked against the JSON schema in CI (it was checked by hand, see
   PROGRESS.md); the tests check the fields GitHub requires.
 - The comment style is a heuristic: a `#` after whitespace inside a quoted string counts as a

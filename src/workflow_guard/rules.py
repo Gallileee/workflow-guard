@@ -47,7 +47,7 @@ from .expressions import (
     matches,
 )
 from .model import Finding, Severity
-from .scripts import scripts
+from .scripts import Script, scripts
 from .shell import always_fails, api_fails, script_outputs
 from .taint import INPUT, OUTSIDER, TOJSON, Taint, Tracker
 from .workflow import Step, Workflow, get, items, key_node, scalar
@@ -205,21 +205,45 @@ def _injection_text(path: ContextPath, taint: Taint) -> str:
     return f"'{path}' carries {origin} (via {' -> '.join(taint.via)}) and is pasted into a script; {advice}"
 
 
-def template_injection(wf: Workflow) -> Iterator[Finding]:
+@dataclass(frozen=True)
+class Paste:
+    """An expression that puts text into a script where it doesn't belong (WG004, WG008)."""
+
+    step: Step
+    script: Script
+    expr: Expression
+    path: ContextPath
+    taint: Taint | None = None
+    """What makes the text untrusted; None for a secret."""
+
+    @property
+    def rule_id(self) -> str:
+        return "WG004" if self.taint else "WG008"
+
+    @property
+    def offset(self) -> int:
+        """Its line, counted from the line of the script's node."""
+        return _expression_offset(self.script.node, self.expr.start)
+
+    @property
+    def line(self) -> int:
+        return self.script.node.start_mark.line + 1 + self.offset
+
+
+def pasted_text(wf: Workflow) -> Iterator[Paste]:
+    """Untrusted text in scripts."""
     tracker = Tracker(wf)
     for tracked in tracker.steps():
         for script in scripts(tracked.step, wf.script_inputs):
-            node = script.node
-            for expr in find_expressions(node.value):
-                hit = tracker.taint_of_expression(expr, tracked.scope)
-                if hit is None:
-                    continue
-                offset = node.value.count("\n", 0, expr.start)
-                if node.style in ("|", ">"):
-                    offset += 1  # the text starts on the line after "run: |"
-                path, taint = hit
-                message = _injection_message(path, taint) + script.hint()
-                yield _at(wf, node, "WG004", taint.severity, message, line_offset=offset)
+            for expr in find_expressions(script.node.value):
+                if (hit := tracker.taint_of_expression(expr, tracked.scope)) is not None:
+                    yield Paste(tracked.step, script, expr, *hit)
+
+
+def template_injection(wf: Workflow) -> Iterator[Finding]:
+    for paste in pasted_text(wf):
+        message = _injection_message(paste.path, paste.taint) + paste.script.hint()
+        yield _at(wf, paste.script.node, "WG004", paste.taint.severity, message, line_offset=paste.offset)
 
 
 # --- WG007 untrusted text in $GITHUB_ENV / $GITHUB_PATH ----------------------------------------
@@ -289,11 +313,22 @@ def _scalars(node: Node | None, skip: tuple[Node, ...] = ()) -> Iterator[ScalarN
 
 def _expression_offset(node: ScalarNode, start: int) -> int:
     offset = node.value.count("\n", 0, start)
-    return offset + 1 if node.style in ("|", ">") else offset
+    return offset + 1 if node.style in ("|", ">") else offset  # the text starts after "run: |"
 
 
 def _is_all_secrets(path: ContextPath) -> bool:
     return path.segments == ("secrets",) and path.function == "tojson"
+
+
+def pasted_secrets(wf: Workflow) -> Iterator[Paste]:
+    """``${{ secrets.X }}`` in scripts."""
+    for step in wf.steps():
+        for script in scripts(step, wf.script_inputs):
+            for expr in find_expressions(script.node.value):
+                for path in _paths(expr):
+                    if path.segments[0] == "secrets" and not _is_all_secrets(path):
+                        yield Paste(step, script, expr, path)
+                        break
 
 
 def secrets_exposure(wf: Workflow) -> Iterator[Finding]:
@@ -312,28 +347,18 @@ def secrets_exposure(wf: Workflow) -> Iterator[Finding]:
                     line_offset=_expression_offset(node, expr.start),
                 )
 
-    # ${{ secrets.X }} pasted into a script.
-    for step in wf.steps():
-        for script in scripts(step, wf.script_inputs):
-            node = script.node
-            for expr in find_expressions(node.value):
-                path = next(
-                    (p for p in _paths(expr) if p.segments[0] == "secrets" and not _is_all_secrets(p)),
-                    None,
-                )
-                if path is None:
-                    continue
-                name = str(path) if len(path.segments) > 1 else "secrets[...]"
-                yield _at(
-                    wf,
-                    node,
-                    "WG008",
-                    Severity.MEDIUM,
-                    f"'{name}' is pasted into the script text: quotes or '$' in the secret break the"
-                    " script, and 'set -x', an error message or a process listing can show it."
-                    f" Pass it through 'env:' and use the variable instead{script.hint()}",
-                    line_offset=_expression_offset(node, expr.start),
-                )
+    for paste in pasted_secrets(wf):
+        name = str(paste.path) if len(paste.path.segments) > 1 else "secrets[...]"
+        yield _at(
+            wf,
+            paste.script.node,
+            "WG008",
+            Severity.MEDIUM,
+            f"'{name}' is pasted into the script text: quotes or '$' in the secret break the"
+            " script, and 'set -x', an error message or a process listing can show it."
+            f" Pass it through 'env:' and use the variable instead{paste.script.hint()}",
+            line_offset=paste.offset,
+        )
 
     # secrets: inherit to a reusable workflow in another repository.
     for job_id, job in wf.jobs():
@@ -523,11 +548,16 @@ def pull_request_target(wf: Workflow) -> Iterator[Finding]:
 # --- WG006 persisted credentials -------------------------------------------------------------
 
 
+def keeps_credentials(step: Step) -> bool:
+    """A checkout that leaves its token in ``.git/config``."""
+    if not (step.uses or "").startswith("actions/checkout@"):
+        return False
+    return (step.with_value("persist-credentials") or "").lower() != "false"
+
+
 def persisted_credentials(wf: Workflow) -> Iterator[Finding]:
     for step in wf.steps():
-        if not (step.uses or "").startswith("actions/checkout@"):
-            continue
-        if (step.with_value("persist-credentials") or "").lower() != "false":
+        if keeps_credentials(step):
             yield _at(
                 wf,
                 get(step.node, "uses") or step.node,
@@ -2017,7 +2047,7 @@ RULES: tuple[Rule, ...] = (
             "script instead. In a composite action or reusable workflow the same goes for "
             "${{ inputs.* }}: the calling workflow may pass untrusted text. Actions that run an "
             "input as a script (appleboy/ssh-action's script, azure/cli's inlineScript, ...) are "
-            "checked too."
+            "checked too. workflow-guard --fix moves the values where that is safe."
         ),
     ),
     Rule(
@@ -2040,7 +2070,8 @@ RULES: tuple[Rule, ...] = (
         severity="low",
         help=(
             "actions/checkout stores the token in .git/config, where every later step (and anything "
-            "it downloads) can read it. Set persist-credentials: false unless a step pushes."
+            "it downloads) can read it. Set persist-credentials: false unless a step pushes. workflow-"
+            "guard --fix does this where the token can't be needed."
         ),
     ),
     Rule(
@@ -2064,7 +2095,8 @@ RULES: tuple[Rule, ...] = (
         severity="medium; high for toJSON(secrets)",
         help=(
             "${{ secrets.X }} inside run: becomes part of the script text, where quotes break it and "
-            'logs or process listings can show it; pass it through env: and use "$X". '
+            'logs or process listings can show it; pass it through env: and use "$X" (workflow-guard '
+            "--fix does this). "
             "toJSON(secrets) and 'secrets: inherit' to a reusable workflow in another repository "
             "hand out every secret at once; pass only the ones needed."
         ),
