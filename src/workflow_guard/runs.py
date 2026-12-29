@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 from yaml.nodes import MappingNode, Node, SequenceNode
@@ -254,8 +254,8 @@ def jobs_of(wf: Workflow, run: Run) -> list[RunJob]:
             if callee is None:
                 found.append(job)
             elif callee.key not in inside and len(inside) <= _MAX_LEVELS:
-                inner = RunJob(wf, job_id, run, job.path, job.needs, (*job.calls, node), job.modes)
-                add(callee, called(callee, node, run), inner, (*inside, callee.key))
+                outer_job = replace(job, calls=(*job.calls, node))
+                add(callee, called(callee, node, run), outer_job, (*inside, callee.key))
 
     add(wf, run, None, (wf.key,))
     return found
