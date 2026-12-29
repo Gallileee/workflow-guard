@@ -118,7 +118,8 @@ _SAFE_VERBS: dict[str, frozenset[str]] = {
     tool: frozenset(verbs.split())
     for tools, verbs in {
         "cargo": "audit bench binstall build check clean clippy deny doc fetch fmt hack"
-        " install llvm-cov machete metadata miri ndk nextest package publish tarpaulin test tree update version zigbuild",
+        " install llvm-cov machete metadata miri ndk nextest package publish tarpaulin test tree"
+        " update version zigbuild",
         "go": "build clean env fmt get install list mod test version vet work",
         "dotnet": "build clean format msbuild nuget pack publish restore test tool workload",
         "flutter dart": "analyze build clean config create doctor format gen-l10n precache pub test",
