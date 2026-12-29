@@ -97,7 +97,7 @@ def _runs(wf: Workflow, inside: tuple[str, ...], left: list[int]) -> Iterator[Ru
                     if left[0] < 0:
                         break
                     for run in _runs(caller, (*inside, wf.key), left):
-                        if run.known and may_run(job, run):
+                        if may_run(job, run):
                             yield called(wf, job, run)
             continue
         if event == "release":

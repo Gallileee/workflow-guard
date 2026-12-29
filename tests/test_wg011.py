@@ -746,3 +746,52 @@ def test_loops_and_calls_that_multiply_end(tmp_path):
     found = {name: list(cache_poisoning(wf)) for name, wf in loaded.items()}
     assert time.perf_counter() - start < 5
     assert [name for name, hits in found.items() for _ in hits] == ["wf_ci"]
+
+
+def test_a_caller_whose_own_caller_is_not_known(tmp_path):
+    callee = CALLED.replace("TYPE", "boolean").replace("DEFAULT", "false")
+    text = f"on: workflow_call\njobs:\n  x:\n{call('called', 'with: {cache: true}')}"
+    assert [line for line, _ in project(tmp_path, wf_called=callee, wf_ci=text)["wf_called"]] == [8]
+
+
+def test_a_calling_job_that_never_runs_passes_nothing(tmp_path):
+    callee = CALLED.replace("TYPE", "boolean").replace("DEFAULT", "false")
+    extra = "with: {cache: true}\n    if: github.event_name == 'pull_request'"
+    text = f"on: push\njobs:\n  x:\n{call('called', extra)}"
+    assert project(tmp_path, wf_called=callee, wf_ci=text)["wf_called"] == []
+
+
+def test_an_action_does_not_see_the_inputs_of_its_caller(tmp_path):
+    setup = composite(f"{CACHE}\n  if: inputs.publish == 'true'")
+    inner = composite(use("setup"), PUBLISH, inputs="inputs:\n  publish:\n    default: 'true'\n")
+    assert project(tmp_path, act_setup=setup, act_ship=inner, wf_ci=job(use("ship")))["wf_ci"] == []
+
+
+def test_an_input_the_action_does_not_declare_is_not_known(tmp_path):
+    ship = composite(f"{PUBLISH}\n  if: inputs.publish == 'true'")
+    found = project(tmp_path, act_ship=ship, wf_ci=job(CACHE, use("ship", "publish: false")))
+    assert len(found["wf_ci"]) == 1
+
+
+def test_an_actions_inputs_are_text_whatever_type_it_names(tmp_path):
+    inputs = "inputs:\n  publish:\n    type: boolean\n    default: false\n"
+    ship = composite(f"{PUBLISH}\n  if: inputs.publish", inputs=inputs)
+    assert len(project(tmp_path, act_ship=ship, wf_ci=job(CACHE, use("ship")))["wf_ci"]) == 1
+
+
+def test_a_boolean_input_without_a_default_is_false(tmp_path):
+    callee = CALLED.replace("TYPE, default: DEFAULT", "boolean")
+    callee = callee.replace("${{ inputs.cache }}", "${{ !inputs.cache }}")
+    found = project(tmp_path, wf_called=callee, wf_ci=f"on: push\njobs:\n  x:\n{call('called')}")
+    assert [line for line, _ in found["wf_called"]] == [8]
+
+
+def test_a_cache_after_the_upload_is_fine(tmp_path):
+    build = job(UPLOAD, CACHE, on="workflow_call")
+    text = calls(call("build"), own(DOWNLOAD, PUBLISH))
+    assert project(tmp_path, wf_build=build, wf_ci=text)["wf_ci"] == []
+
+
+def test_the_fixed_ends_of_a_name_do_not_overlap():
+    text = TWO_JOBS.format(up="'dist-${{ matrix.os }}-dist-x'", needs="build", down="name: dist-x")
+    assert wg011(text) == []
