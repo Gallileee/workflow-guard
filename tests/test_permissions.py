@@ -10,7 +10,7 @@ from workflow_guard.calls import link_local_calls
 from workflow_guard.cli import run
 from workflow_guard.permissions import SCOPES, needs_of, text_of
 from workflow_guard.rules import _repo_file, check
-from workflow_guard.token_commands import route_needs
+from workflow_guard.token_commands import pushing_file, route_needs
 from workflow_guard.token_uses import ACTIONS, GH, SETUP, TOKENLESS
 from workflow_guard.workflow import Workflow
 
@@ -305,6 +305,15 @@ def test_a_script_with_the_token_needs_what_its_commands_do(command, expected):
         "docker build --secret id=GH_TOKEN .",
         "awk 'BEGIN{system(\"gh release upload\")}'",
         "alias x=gh; x release create y",
+        'echo "T=$GH_TOKEN" | tee -a "$GITHUB_ENV"',
+        'X="$GH_TOKEN"; echo "T=$X" >> $GITHUB_ENV',
+        '(echo "T=$GH_TOKEN") >> $GITHUB_ENV',
+        'put() { echo "$1=$2" >> $GITHUB_ENV; }; put T "$GH_TOKEN"',
+        "env | grep GH_ >> $GITHUB_ENV",
+        'echo "::set-output name=t::$GH_TOKEN"',
+        'A=$(printf "x:%s" "$GH_TOKEN" | base64); git config http.extraheader "AUTHORIZATION: basic $A"',
+        'sed -i "s/@@/$GH_TOKEN/" .netrc',
+        "npm config set //npm.pkg.github.com/:_authToken $GH_TOKEN",
         "x=`node y.js`",
         "bash <(curl x)",
     ],
@@ -409,7 +418,6 @@ MAY_PUSH = [
     ),
     *(
         "cat <<EOF > a.sh\n    git push\n    EOF\n    bash a.sh",
-        "eval 'git push'",
         "python -c 'os.system(\"git push\")'",
     ),
 ]
@@ -438,6 +446,7 @@ def repository(tmp_path, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text), encoding="utf-8")
     _repo_file.cache_clear()
+    pushing_file.cache_clear()
     paths = [*tmp_path.glob(".github/workflows/*.yml"), *tmp_path.glob(".github/actions/*/action.yml")]
     files = {path.relative_to(tmp_path).as_posix(): Workflow.load(path) for path in paths}
     link_local_calls(list(files.values()))
@@ -453,13 +462,14 @@ def test_files_of_the_repository_are_read(tmp_path):
         "Makefile": "all:\n\ttsc\n",
         "sub/b.sh": "tsc",
         "sub/package.json": '{"scripts": {"deploy": "vite build"}}',
-        "package.json": '{"scripts": {"site": "vite build", "deploy": "gh-pages -d x"}}',
+        "package.json": '{"scripts": {"site": "vite build", "prepare": "husky"}}',
     }
     wf = repository(tmp_path, files)
     assert text_of(needs_of(wf, "a").scopes) == "contents: read" and not needs_of(wf, "a").unknown
     more = "- run: make\n- run: ./b.sh && npm run deploy\n  working-directory: sub\n- run: cd sub && ./b.sh\n"
     files[".github/workflows/ci.yml"] = workflow(steps + more)
     assert not needs_of(repository(tmp_path, files), "a").unknown
+    files["package.json"] = '{"scripts": {"site": "vite build", "deploy": "gh-pages -d x"}}'
     files |= {
         "push.sh": "git add . && git push",
         "calls.sh": "#!/bin/bash\n./push.sh",
@@ -475,9 +485,148 @@ def test_files_of_the_repository_are_read(tmp_path):
         files[".github/workflows/ci.yml"] = workflow(f"{steps}- run: {extra}\n  working-directory: p\n")
         assert needs_of(repository(tmp_path, files), "a").unknown, extra
     for extra in ("bash push.sh", "./calls.sh", "python x.py", "npm run build\n  working-directory: p"):
-        files[".github/workflows/ci.yml"] = workflow(f"{steps}- run: {extra}\n")
+        files[".github/workflows/ci.yml"] = workflow(f"{CHECKOUT}- run: {extra}\n")
         found = needs_of(repository(tmp_path, files), "a")
         assert text_of(found.scopes) == "contents: write" and not found.unknown, extra
+
+
+HARMLESS = {
+    "Makefile": "all:\n\ttsc\n",
+    "x.sh": "tsc",
+    "s.js": "module.exports = () => 1",
+    "a.py": "import lib",
+}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *(
+            "make",
+            "make -C docs html",
+            "python a.py",
+            "npm run build --if-present",
+            "source .venv/bin/activate",
+        ),
+        *(
+            ". ~/.cargo/env",
+            "trap 'rm -f x' EXIT",
+            'eval "$(ssh-agent -s)"',
+            "vendor/bin/phpunit",
+            "cargo +nightly fmt",
+        ),
+        *(
+            "curl -LsSf https://astral.sh/uv/install.sh | sh",
+            "node --test test/",
+            "./gradlew build",
+            "corepack enable",
+        ),
+        *(
+            "x() { x; }; ./x.sh",
+            "make docs && git status",
+            "mkdocs build",
+            "cmake --build b --config Release",
+        ),
+    ],
+)
+def test_a_project_in_which_nothing_pushes(tmp_path, command):
+    files = {".github/workflows/ci.yml": workflow(f"{CHECKOUT}- run: |\n    {command}\n"), **HARMLESS}
+    files["package.json"] = '{"scripts": {"prepare": "husky"}}'
+    found = needs_of(repository(tmp_path, files), "a")
+    assert not found.unknown and text_of(found.scopes) == "contents: read"
+
+
+@pytest.mark.parametrize(
+    ("command", "files"),
+    [
+        ("make release", {}),
+        ("make all", {"scripts/r.py": "run(['git', 'push'])"}),
+        ("make all", {"release.mk": "x:\n\tgit push"}),
+        ("python a.py", {"lib.py": "subprocess.run('git push', shell=True)"}),
+        ("node s.js", {"lib/g.mjs": "import git from 'simple-git'"}),
+        ("tox", {"r.py": "os.system('git push')"}),
+        ("bundle exec rake build", {"Rakefile": "require 'bundler/gem_tasks'"}),
+        ("cd docs && make all", {"docs/Makefile": "all:\n\tgit push"}),
+        ("make --directory=docs all", {"docs/Makefile": "all:\n\tgit push"}),
+        ("cd $X && ./x.sh", {}),
+        ("./deploy", {"deploy": "make rel", "rel.mk": "rel:\n\tgit push"}),
+        ("corepack yarn deploy", {}),
+        ("nix develop -c make release", {}),
+        ("nvm exec 18 npm run release", {}),
+        ("rustup run stable cargo release", {}),
+        ("coverage run release.py", {}),
+        ("cmake --build b --target deploy-docs", {}),
+        ("ninja push-docs", {}),
+        ("docker compose run app make x", {}),
+        ("./gradlew final", {}),
+        ("Rscript -e 'pkgdown::deploy_to_branch()'", {}),
+    ],
+)
+def test_a_project_in_which_something_may_push(tmp_path, command, files):
+    files = {".github/workflows/ci.yml": workflow(f"{CHECKOUT}- run: {command}\n"), **HARMLESS, **files}
+    assert needs_of(repository(tmp_path, files), "a").unknown
+
+
+@pytest.mark.parametrize(
+    ("command", "files"),
+    [
+        ("cd docs && npm run deploy", {"docs/package.json": '{"scripts": {"deploy": "git push"}}'}),
+        ("cd $GITHUB_WORKSPACE/docs && ./x.sh", {"docs/x.sh": "git push"}),
+        ("find . -exec echo {} \\; -exec git push \\;", {}),
+    ],
+)
+def test_the_file_in_the_folder_the_script_goes_to(tmp_path, command, files):
+    root = {"package.json": '{"scripts": {"deploy": "tsc"}}'}
+    files = {
+        ".github/workflows/ci.yml": workflow(f"{CHECKOUT}- run: {command}\n"),
+        **HARMLESS,
+        **root,
+        **files,
+    }
+    found = needs_of(repository(tmp_path, files), "a")
+    assert not found.unknown and text_of(found.scopes) == "contents: write"
+
+
+@pytest.mark.parametrize("shell", ["pwsh", "cmd"])
+def test_commands_in_powershell_and_cmd(tmp_path, shell):
+    files = {"package.json": '{"scripts": {"r": "git push", "t": "tsc"}}', **HARMLESS}
+    for command, expected in (
+        ("npm run r", "contents: write"),
+        ("npm run t", "contents: read"),
+        ("make release", None),
+    ):
+        step = f"{CHECKOUT}- shell: {shell}\n  run: |\n    echo hi\n    {command}\n"
+        found = needs_of(repository(tmp_path, {".github/workflows/ci.yml": workflow(step), **files}), "a")
+        assert (None if found.unknown else text_of(found.scopes)) == expected
+
+
+def test_files_that_call_themselves_end(tmp_path):
+    files = {
+        ".github/workflows/ci.yml": workflow(
+            CHECKOUT + "- run: ./x.sh && npm run a\n" + script("require('./s.js')({ github })")
+        ),
+        "x.sh": "./x.sh a\n" * 40,
+        "package.json": '{"scripts": {"a": "' + "npm run a && " * 40 + 'tsc"}}',
+        "s.js": "module.exports = ({ github }) => {}\n" + "require('./s.js')\n" * 40,
+    }
+    assert text_of(needs_of(repository(tmp_path, files), "a").scopes) == "contents: read"
+
+
+@pytest.mark.parametrize(
+    ("js", "files"),
+    [
+        ("exec.exec('make', ['release'])", {}),
+        ("require('./scripts')()", {"scripts/index.js": "require('child_process').execSync('./x')"}),
+        ("require('./gone.js')()", {}),
+        ("const s = require('./t.js')\ns.b(github)", {
+            "t.js": "exports.a = async ({ github }) => 1\nexports.b = async (o) => o.rest.pulls.merge({})"}),
+        ("const s = require('./t.js')\ns.go({ github })", {
+            "t.js": "exports.no = ({ github }) => 1\nexports.go = async (ctx) => ctx.github.rest.pulls.merge({})"}),
+    ],
+)  # fmt: skip
+def test_github_scripts_that_run_or_load_what_isnt_seen(tmp_path, js, files):
+    files = {".github/workflows/ci.yml": workflow(CHECKOUT + script(js)), **HARMLESS, **files}
+    assert needs_of(repository(tmp_path, files), "a").unknown
 
 
 def test_a_required_script_is_followed(tmp_path):

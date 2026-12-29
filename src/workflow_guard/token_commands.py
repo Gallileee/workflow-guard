@@ -1,20 +1,27 @@
 """What the commands of a script do with the GITHUB_TOKEN, for ``permissions.py``.
 
 A script can use the token when it is in its environment or pasted into it, when ``gh`` is signed in, or
-when ``actions/checkout`` left git's credentials (then only to push). In all of these cases each command
-has to be one that is known here, or that is written out in a file of the repository that is. A command
-nobody listed makes the job unknown: guessing which ones look dangerous was tried first, and an
-independent test found dozens that didn't.
+when ``actions/checkout`` left git's credentials (then only to push).
+
+- With the token, a command has to be known here, and may name the token only where it is looked at (``gh``,
+  ``curl``, ``git``, a login). Passed on in any other way, the job is unknown.
+- With git's credentials, a command has to be known too, or belong to the project. Shell scripts and
+  ``package.json`` are followed. What other programs of the project call can't be: then no file of the whole
+  repository may push.
+
+Guessing which commands look dangerous was tried first, and an independent test found dozens that didn't.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import re
 from collections.abc import Iterable
 from dataclasses import replace
 from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .api import CALLS
@@ -86,31 +93,32 @@ _PLAIN = frozenset(
     echo egrep env exit export expr false fgrep file fold free getent grep groups gunzip gzip hash head
     hexdump hostname iconv id install jq kill killall ldconfig ldd let ln local locale logger ls
     lsb_release lscpu lsof mapfile md5sum mkdir mktemp more mv nl nproc numfmt od pacman paste patch
-    pgrep pip pip3 pkill popd printenv printf ps pushd pwd pwgen read readarray readlink
-    readonly realpath return rev rm rmdir sed seq set sha1sum sha256sum sha512sum shasum shift shopt
-    shuf sleep sort split stat strings strip sum sw_vers sync tac tail tar tee test touch tr true
-    truncate type typeset ulimit umask uname uniq unlink unset unxz unzip uptime wait wc which who
-    whoami winget xmllint xxd xz yq yum zcat zip zstd
+    pgrep pip pip3 pkill popd printenv printf ps pushd pwd pwgen read readarray readlink readonly
+    realpath return rev rm rmdir sed seq set sha1sum sha256sum sha512sum shasum shift shopt shuf sleep
+    sort split stat strings strip sum sw_vers sync tac tail tar tee test touch tr true truncate type
+    typeset ulimit umask uname uniq unlink unset unxz unzip uptime wait wc which who whoami winget
+    xmllint xxd xz yq yum zcat zip zstd
     """.split()
 )
 """Tools of the system: they neither use the token from the environment nor push."""
 _NEVER_PUSH = frozenset(
     """
-    actionlint adb ansible-lint ar astro attw autoconf automake autopoint autoreconf aws az babel bandit
-    biome black buf c++ c8 cabal-fmt cc ccache clang clang++ clang-format clang-tidy cloc cmake codecov
-    codespell composer-normalize convert corepack cosign coverage cppcheck createdb cspell ctest cypress
-    datadog-ci depcheck dialyzer docker-compose doxygen dpkg-deb dprint drizzle-kit esbuild eslint
-    fc-cache fc-list ffmpeg ffprobe firebase flake8 flyctl g++ gcc gcloud gcov gcovr gofmt goimports
-    golangci-lint govulncheck gpg grype hadolint identify inkscape isort javac jest jshint jsonlint k6
-    knip kotlinc ktlint kubeconform kubectl kubeval latexmk lcov ld lipo lychee magick makensis
-    markdownlint markdownlint-cli2 mocha modprobe mount msbuild mypy mysql netlify next ninja nuget nuxt
-    nvidia-smi nvm nyc objdump openssl osv-scanner otool oxlint pandoc patch-package pdflatex perltidy
-    pg_isready phpcbf phpcs phpstan phpunit playwright postcss prettier prisma protoc psalm psql publint
-    pyflakes pylint pyright pytest redis-cli rimraf rollup rspec rsync rubocop ruff rustc rustfmt rustup
-    sass scp semgrep service shellcheck shfmt size-limit sphinx-build sqlite3 ssh-add ssh-agent
-    ssh-keyscan staticcheck stylelint svelte-check svgo swc swiftformat swiftlint syft systemctl
-    tailwindcss tap taplo terraform tflint tidy trivy tsc tsup twine typedoc typos umount valgrind
-    vercel vite vitest vsce vue-tsc webpack wrangler xcodebuild xcpretty xcrun yamllint
+    actionlint adb ansible-lint ar astro attw autoconf automake autopoint autoreconf ava aws az babel
+    bandit biome black buf c++ c8 cabal-fmt cc ccache clang clang++ clang-format clang-tidy cloc cmake
+    codecov codespell composer-normalize convert cosign cppcheck createdb cspell ctest cypress
+    datadog-ci depcheck dialyzer doxygen dpkg-deb dprint drizzle-kit eleventy esbuild eslint fc-cache
+    fc-list ffmpeg ffprobe firebase flake8 flyctl g++ gcc gcloud gcov gcovr gofmt goimports
+    golangci-lint govulncheck gpg grype hadolint hugo husky identify inkscape isort jasmine javac jest
+    jshint jsonlint k6 karma knip kotlinc ktlint kubeconform kubectl kubeval latexmk lcov ld lint-staged
+    lipo lychee magick makensis markdownlint markdownlint-cli2 mocha modprobe mount msbuild mypy mysql
+    netlify next ninja nodemon npm-check nuget nuxt nvidia-smi objdump openssl osv-scanner otool oxlint
+    pandoc parcel patch-package pdflatex perltidy pg_isready phpcbf phpcs phpstan phpunit playwright
+    postcss prettier prisma protoc psalm psql publint pyflakes pylint pyright pytest redis-cli rimraf
+    rollup rspec rsync rubocop ruff rustc rustfmt sass scp semgrep service shellcheck shfmt size-limit
+    sphinx-build sqlite3 ssh-add ssh-keyscan standard staticcheck stylelint svelte-check svgo swc
+    swiftformat swiftlint syft systemctl tailwindcss tap tape taplo terraform tflint tidy trivy tsc tsup
+    twine typedoc typos umount valgrind vercel vite vitest vsce vue-tsc webpack wrangler xcodebuild
+    xcpretty xcrun xo yamllint
     """.split()
 )
 """Compilers, linters, test runners, and what publishes elsewhere: none pushes to the repository."""
@@ -121,7 +129,7 @@ _SAFE_VERBS: dict[str, frozenset[str]] = {
         " install llvm-cov machete metadata miri ndk nextest package publish tarpaulin test tree"
         " update version zigbuild",
         "go": "build clean env fmt get install list mod test version vet work",
-        "dotnet": "build clean format msbuild nuget pack publish restore test tool workload",
+        "dotnet": "build clean format msbuild nuget pack publish restore test workload",
         "flutter dart": "analyze build clean config create doctor format gen-l10n precache pub test",
         "deno": "bench cache check compile fmt install lint test types",
         "uv": "add build cache export init lock pip publish python self sync tree venv version",
@@ -141,13 +149,19 @@ _SAFE_VERBS: dict[str, frozenset[str]] = {
         "stack cabal": "build check configure haddock install sdist setup test update upload",
         "pod": "install lib repo update",
         "helm": "dependency lint package pull push registry repo template upgrade",
-        "nix": "build develop flake profile",
-        "husky": "install",
+        "nix": "build flake profile",
+        "corepack": "enable disable prepare install",
+        "nvm": "install use alias ls",
+        "rustup": "component default install override show target toolchain update self",
+        "coverage": "combine erase html json lcov report xml",
+        "mkdocs docusaurus jekyll gatsby storybook": "build",
+        "docker-compose": "build down logs pull up ps",
+        "R": "CMD",
         "pre-commit": "install run",
         "pipx": "install",
         "mise": "install trust",
         "fnm volta asdf": "install use",
-        "lake": "build exe test update",
+        "lake": "build test update",
         "ansible-galaxy": "collection install role",
     }.items()
     for tool in tools.split()
@@ -174,7 +188,7 @@ _RUN_NEXT = {
     "pnpx",
     "uvx",
 }
-_RUN_NEXT |= {"cross-env", "dotenv", "nice", "ionice", "setsid", "wine", "arch"}
+_RUN_NEXT |= {"nyc", "c8", "corepack-run", "cross-env", "dotenv", "nice", "ionice", "setsid", "wine", "arch"}
 """They run the command after them."""
 _RUN_VERB = {
     **dict.fromkeys(
@@ -187,24 +201,16 @@ _SHELLS = {"sh", "bash", "dash", "zsh", "source", "."}
 _LANGUAGES = re.compile(
     r"node|deno|bun|tsx|ts-node|python[\d.]*|py|ruby|perl|php|pwsh|powershell|osascript|Rscript|lua"
 )
-_TASKS = {
-    "make": ("Makefile", "makefile", "GNUmakefile"),
-    "gmake": ("Makefile", "makefile", "GNUmakefile"),
-    "just": ("justfile", "Justfile", ".justfile"),
-    "task": ("Taskfile.yml", "Taskfile.yaml"),
-    "rake": ("Rakefile",),
-    "tox": ("tox.ini", "pyproject.toml"),
-    "nox": ("noxfile.py",),
-    "invoke": ("tasks.py",),
-    "gulp": ("gulpfile.js", "gulpfile.mjs"),
-    "grunt": ("Gruntfile.js",),
-    "ant": ("build.xml",),
-    "ninja-build": ("build.ninja",),
-}
-"""What runs the tasks written in a file."""
+_TASKS = frozenset(
+    """
+    ant composer-run gmake grunt gulp inv invoke just lerna-lite make ng nox nx rake react-scripts task
+    tox turbo vue-cli-service
+    """.split()
+)
+"""They run what the project says."""
 _BUILD_TOOLS = {"gradle", "gradlew", "mvn", "mvnw", "sbt"}
 _LOUD_TASK = re.compile(
-    r"release|publish|deploy|upload|push|tag|version|scm|site|git|run\b|exec|\$|\0", re.IGNORECASE
+    r"release|publish|deploy|push|final|candidate|bump|\btag|gh-pages|\$|\0", re.IGNORECASE
 )
 _GIT_LOCAL = frozenset(
     """
@@ -220,22 +226,57 @@ _GIT_LOCAL = frozenset(
 _GIT_READS = {"clone", "fetch", "ls-remote", "pull"}
 _GIT_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"}
 
-_PUSHES = re.compile(
-    r"""\bgit\b['"]?.{0,80}?\bpush\b|\bgh['"]?[\s,'"]+(?:api|pr|release|issue|repo|workflow|run)\b|gh-pages|gh-deploy
-    |ghp-import|\bmike\b|semantic-release|release-it|standard-version|changeset|goreleaser|\blerna\b|bump2?version
-    |\bbumpp\b|bump-my-version|\bcz\s+bump|commitizen|cargo[\s'",-]+(?:release|smart-release|workspaces)
-    |release:(?:prepare|perform)|octokit|simple-git|isomorphic-git|nodegit|gitpython|\bgit\.Repo\b|dulwich|pygit2
-    |\bjgit\b|api\.github\.com|angular-cli-ghpages|git-auto|\bnp\b|\bauto\s+shipit|backport|\.sh\b""",
-    re.IGNORECASE | re.DOTALL | re.VERBOSE,
-)
-"""In a file of another language: it may push, or call something that does."""
-
-
 GIT_PUSH = re.compile(r"""\bgit\b['"]?.{0,60}?\bpush\b""", re.DOTALL)
+_PUSHERS = re.compile(
+    r"""gh-pages|gh-deploy|ghp-import|semantic-release|release-it|standard-version|changesets?\b|goreleaser|\blerna\b
+    |bump2?version|\bbumpp\b|bump-my-version|commitizen|cargo[\s'",-]+(?:release|smart-release|workspaces)
+    |release:(?:prepare|perform)|maven-release-plugin|simple-git|isomorphic-git|nodegit|gitpython|\bgit\.Repo\b
+    |dulwich|pygit2|\bjgit\b|angular-cli-ghpages|bundler/gem_tasks|deploy_to_branch|nebula\.release|axion-release
+    |net\.researchgate\.release|mike\s+(?:deploy|set-default)""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_CODE = re.compile(
+    r"(?:.*\.(?:sh|bash|zsh|ps1|bat|cmd|py|js|cjs|mjs|ts|mts|cts|rb|pl|php|lua|r|go|rs|java|kt|kts|groovy|gradle|cs|csx"
+    r"|mk|mak|toml|ini|cfg|xml|rake|gemspec|just|fish|exs?|jl|swift)|package\.json|[^.]+|.*file(?:\..*)?|taskfile.*|"
+    r"lerna\.json|nx\.json|turbo\.json|\.releaserc.*|\.release-it.*)",
+    re.IGNORECASE,
+)
+_SKIPPED = {
+    ".git",
+    "node_modules",
+    "vendor",
+    "venv",
+    ".venv",
+    "dist",
+    "target",
+    "__pycache__",
+    "workflows",
+    ".tox",
+}
 
 
-def may_push(text: str) -> bool:
-    return _PUSHES.search(text) is not None
+@lru_cache(maxsize=16)
+def pushing_file(repo: str) -> str | None:
+    """A file of the repository that pushes, or names a tool that does; "" if there are too many."""
+    seen = 0
+    for folder, folders, files in os.walk(repo):
+        folders[:] = sorted(f for f in folders if f not in _SKIPPED)
+        for name in sorted(files):
+            if not _CODE.fullmatch(name):
+                continue
+            seen += 1
+            if seen > 20_000:
+                return ""
+            path = Path(folder, name)
+            try:
+                if path.stat().st_size > 512 * 1024:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if ("git" in text and GIT_PUSH.search(text)) or _PUSHERS.search(text):
+                return path.relative_to(repo).as_posix()
+    return None
 
 
 # --- scripts -----------------------------------------------------------------------------------------------
@@ -251,40 +292,120 @@ def read_script(text: str, scope: Scope, line: int, shell: str | None = None) ->
     if scope.depth > 6:
         needs.unknown.append((line, "scripts that call each other go too deep"))
         return
-    exprs = list(find_expressions(text))
+    marked = _marked(text, scope)
     if shell is not None and shell.strip() and not re.match(r"(?:/\S*/)?(?:ba|da|z)?sh\b", shell.strip()):
-        # Another language: understood only if it doesn't get the token, and its text shows no push.
-        if not token and GIT_PUSH.search(text):
-            if state.git:
-                needs.add("contents:write", line, "git push")
-        elif token or _PUSHES.search(text):
-            verb = "does with the token" if token else "pushes"
-            needs.unknown.append((line, f"what the {shell.split()[0]} script {verb} isn't known"))
-        for file in dict.fromkeys(_FILE.findall(text)):
-            _run_file(file.replace("\\", "/"), file, scope, line)
+        _other_shell(marked, shell.split()[0], scope, line, token)
         return
     try:
-        commands, functions = read_shell(text, exprs)
+        commands, functions = read_shell(marked, [])
     except (Unclear, RecursionError):
         needs.unknown.append((line, "the script's quotes don't add up"))
         return
     folders = [
         c.rest()[0]
         for c in commands
-        if c.name in ("cd", "pushd") and c.rest() and not c.rest()[0].startswith("-")
+        if c.name in ("cd", "pushd") and c.rest() and c.rest()[0] not in ("-", "..")
     ]
     if folders:
         scope = replace(scope, folders=(*scope.folders, *_within(scope.folders, folders)))
-    reader = _Reader(scope, line, token, functions, scope.has_token(text))
+    reader = _Reader(scope, line, token, functions)
     reader.others = commands
-    grouped = any(c.name in ("}", "done", "fi", "esac") and _writes(c) for c in commands)
     for command in commands:
+        if needs.unknown and scope.depth:
+            return  # said already
         if command.array:
-            reader.pushes_in(" ".join(command.args()), "the list of a command")
+            if token or GIT_PUSH.search(" ".join(command.args())):
+                reader.unknown("what the list of a command is used for isn't known")
         elif not command.pattern:
-            reader.command(command, grouped)
+            reader.command(command)
         for inner in re.findall(r"`([^`]*)`", " ".join(command.args())):
             read_script(inner, replace(scope, depth=scope.depth + 1), line)
+
+
+_EXPRESSION = "${WG_EXPR}"
+
+
+def _marked(text: str, scope: Scope) -> str:
+    """The script with ``VALUE`` for each expression that is the token, and a variable for the others."""
+    parts, at = [], 0
+    for expr in find_expressions(text):
+        parts += [
+            text[at : expr.start],
+            VALUE if scope.has_token(text[expr.start : expr.end]) else _EXPRESSION,
+        ]
+        at = expr.end
+    return "".join(parts) + text[at:]
+
+
+def _other_shell(text: str, shell: str, scope: Scope, line: int, token: bool) -> None:
+    """PowerShell, cmd, Python and others: understood only without the token."""
+    reader = _Reader(scope, line, False, set())
+    if token:
+        reader.unknown(f"what the {shell} script does with the token isn't known")
+    elif GIT_PUSH.search(text):
+        reader.pushes("git push")
+    elif re.match(r"pwsh|powershell|cmd|msys2|wsl", shell):
+        for row in re.split(r"[\n;|]|&&", re.sub(r"[`^]\r?\n", " ", text)):
+            words = row.strip().lstrip("&@").replace('"', "").replace("'", "").split()
+            if (
+                words
+                and re.match(r"[\w.~\\/-]+$", words[0])
+                and not re.match(r"[A-Za-z]+-[A-Z]\w+$|\d", words[0])
+            ):
+                if words[0].lower() not in _POWERSHELL_WORDS:
+                    reader.words([words[0].replace("\\", "/"), *words[1:]])
+    else:
+        reader.project(shell, f"the {shell} script")
+
+
+_POWERSHELL_WORDS = {
+    *(
+        "if",
+        "else",
+        "elseif",
+        "foreach",
+        "for",
+        "while",
+        "do",
+        "try",
+        "catch",
+        "finally",
+        "function",
+        "param",
+        "return",
+    ),
+    *(
+        "switch",
+        "throw",
+        "exit",
+        "break",
+        "continue",
+        "call",
+        "setlocal",
+        "endlocal",
+        "rem",
+        "begin",
+        "process",
+        "end",
+    ),
+    *(
+        "dir",
+        "del",
+        "copy",
+        "move",
+        "xcopy",
+        "robocopy",
+        "md",
+        "rd",
+        "ren",
+        "start",
+        "title",
+        "iwr",
+        "irm",
+        "gci",
+        "refreshenv",
+    ),
+}
 
 
 def _signs(text: str, scope: Scope, line: int, token: bool) -> None:
@@ -299,6 +420,8 @@ def _signs(text: str, scope: Scope, line: int, token: bool) -> None:
         provenance |= not (token and scope.env <= {"NODE_AUTH_TOKEN", "NPM_TOKEN"} and scope.env)
     if re.search(r"\buv\s+publish\b", text) and not any("UV_PUBLISH" in name for name in scope.names):
         provenance = True
+    if re.search(r"\btwine\s+upload|\bpdm\s+publish|\bpub\s+publish|\bsyft\s+attest", text):
+        provenance |= not any(re.search(r"TWINE|PYPI|PDM|PUB_", name) for name in scope.names)
     if provenance:
         scope.needs.add("id-token:write", line, "a script that signs in with OIDC")
 
@@ -307,85 +430,99 @@ def _within(folders: Iterable[str], inner: Iterable[str]) -> list[str]:
     return [posixpath.normpath(posixpath.join(folder, each)) for each in inner for folder in folders][:16]
 
 
-def _writes(command: Command) -> list[str]:
-    """The files a command writes to."""
-    return [f for f in command.files() if not re.match(r"/dev/|\d+$|-$|\$\{?GITHUB_STEP_SUMMARY\b", f)]
-
-
-_FILE = re.compile(
-    r"(?<![\w:/\\.-])(?:\.{1,2}[/\\])?(?:[\w.-]+[/\\])*[\w.-]+\.(?:sh|ps1|py|js|cjs|mjs|ts|bat|cmd|rb|pl)\b"
-)
-"""A script file in the text of another language."""
-
-
-def _run_file(path: str, shown: str, scope: Scope, line: int) -> None:
-    """A program of the repository runs, without the token but with git's credentials (or able to sign)."""
-    text = scope.file(path)
-    if text is None:
-        why = f"'{shown}' may push with the checkout's token: the file isn't here"
-        scope.needs.unknown.append((line, why))
-    elif re.match(r"#!.*\b(?:ba|da|z)?sh\b", text) or path.endswith((".sh", ".bash")):
-        inner = replace(scope, env=frozenset(), depth=scope.depth + 1)
-        read_script(text, inner, line)
-    elif GIT_PUSH.search(text):
-        if scope.state.git:
-            scope.needs.add("contents:write", line, shown)
-    elif _PUSHES.search(text):
-        scope.needs.unknown.append((line, f"'{shown}' may push with the checkout's token"))
-
-
 class _Reader:
-    def __init__(self, scope: Scope, line: int, token: bool, functions: set[str], pasted: bool) -> None:
+    def __init__(self, scope: Scope, line: int, token: bool, functions: set[str]) -> None:
         self.scope, self.line, self.token, self.functions = scope, line, token, functions
-        self.pasted = pasted
-        """The token is written into the script, so any expression may be it."""
         self.others: list[Command] = []
 
     def unknown(self, why: str) -> None:
-        self.scope.needs.unknown.append((self.line, why.replace(VALUE, "...")))
+        self.scope.needs.unknown.append((self.line, why.replace(VALUE, "...").replace(_EXPRESSION, "...")))
 
     def add(self, wanted: str, what: str) -> None:
-        self.scope.needs.add(wanted, self.line, what.replace(VALUE, "..."))
+        self.scope.needs.add(wanted, self.line, what.replace(VALUE, "...").replace(_EXPRESSION, "..."))
+
+    def pushes(self, what: str) -> None:
+        if self.scope.state.git or self.token:
+            self.add("contents:write", what)
 
     def carries(self, words: Iterable[str]) -> bool:
         """Is the token written in one of the words?"""
         text = " ".join(words)
-        names = {n.upper() for n in re.findall(r"\$\{?(\w+)", text)}
-        return (
-            (self.pasted and VALUE in text)
-            or bool(names & self.scope.env)
-            or ("*" in self.scope.env and "$" in text)
-        )
+        names = {n.upper() for n in re.findall(r"\$\{?[#!]?(\w+)", text)}
+        return VALUE in text or bool(names & self.scope.env) or ("*" in self.scope.env and "$" in text)
 
-    def pushes_in(self, text: str, shown: str) -> None:
-        if self.token or _PUSHES.search(text):
-            self.unknown(f"what {shown} is used for isn't known")
+    def follow(self, script: str) -> None:
+        read_script(script, replace(self.scope, depth=self.scope.depth + 1), self.line)
 
-    def command(self, command: Command, grouped: bool) -> None:
+    def project(self, tool: str, shown: str, words: Iterable[str] = ()) -> None:
+        """A program of the project: what it calls can't be seen, so nothing in the repository may push."""
+        repo = self.scope.wf.repo
+        if repo is None:
+            self.unknown(f"what '{shown}' runs isn't known: the repository isn't here")
+        elif any(_LOUD_TASK.search(w) for w in words):
+            self.unknown(f"'{shown}' may push with the checkout's token")
+        elif (file := pushing_file(str(repo))) is not None:
+            self.unknown(
+                f"'{shown}' may push with the checkout's token, as {file or 'a file of the repository'} does"
+            )
+
+    def command(self, command: Command) -> None:
         words = [command.name, *command.rest()]
-        if self.token and (_writes(command) or grouped) and self.carries([*words, command.body]):
-            self.unknown("a script writes the token to a file")
-            return
         tool = _tool(words[0])
-        if (tool in _SHELLS or _LANGUAGES.fullmatch(tool)) and tool not in ("bun", "source", "."):
-            plain = [w for w in words[1:] if not w.startswith("-")]
-            piped = any(other.piped_to is command for other in self.others)
-            if command.body and not plain:
+        if self.token and self.passes_on(command, tool):
+            self.unknown("a script passes the token on")
+            return
+        plain = [w for w in words[1:] if not w.startswith("-")]
+        if (
+            (tool in _SHELLS or _LANGUAGES.fullmatch(tool))
+            and tool not in ("bun", "source", ".")
+            and not plain
+        ):
+            piped = next((other for other in self.others if other.piped_to is command), None)
+            if command.body:
                 if tool in _SHELLS:
-                    read_script(command.body, replace(self.scope, depth=self.scope.depth + 1), self.line)
+                    self.follow(command.body)
+                elif self.token or GIT_PUSH.search(command.body):
+                    self.unknown(f"what '{tool}' reads and runs isn't known")
                 else:
-                    self.pushes_in(command.body, f"the text '{tool}' runs")
+                    self.project(tool, tool)
                 return
-            if (piped or command.stdin) and not plain and (self.token or self.scope.state.git):
-                self.unknown(f"what '{tool}' reads and runs isn't known")
-                return
+            if piped is not None or command.stdin:
+                if self.token or piped is None or _tool(piped.name) not in ("curl", "wget"):
+                    self.unknown(f"what '{tool}' reads and runs isn't known")
+                return  # curl ... | sh installs something, as an action would
         self.words(words)
+
+    def passes_on(self, command: Command, tool: str) -> bool:
+        """Does the token go anywhere but to a command that is looked at?"""
+        if command.args()[:1] == ["env"] and not command.name:
+            tool = "env"
+        if tool in ("env", "printenv", "export", "set", "declare") and (command.files() or command.piped_to):
+            return True
+        if tool in ("gh", "curl", "wget", "docker", "podman", "helm", "git", "[", "[[", "test"):
+            return bool(self.carries(command.files()))
+        if not self.carries([*(w.text for w in command.words), command.body]):
+            return False
+        after = command.piped_to
+        rest = after.rest() if after is not None else []
+        login = after is not None and (
+            _tool(after.name) in ("docker", "podman", "helm", "gh") and "login" in rest
+        )
+        return not (tool in ("echo", "printf") and login)
 
     def words(self, words: list[str]) -> None:
         name, rest = words[0], words[1:]
         tool = _tool(name)
         shown = " ".join([tool, *rest[:2]])
         if name in _KEYWORDS or name in self.functions:
+            return
+        if re.search(r"(?:^|/)(?:vendor/bin|node_modules/\.bin|\.?venv/(?:bin|Scripts))/[^/]+$", name):
+            name = tool
+        if tool in ("eval", "trap") and rest:
+            if not rest[0].startswith("$("):
+                self.follow(" ".join(rest) if tool == "eval" else rest[0])
+            elif self.token or not any(other.name == "ssh-agent" for other in self.others):
+                self.unknown(f"what '{tool}' runs isn't known")
             return
         if name.startswith("$") or VALUE in name or "`" in name:
             self.unknown(f"which command '{name}' is isn't known")
@@ -402,10 +539,9 @@ class _Reader:
             if self.token:
                 self.gh(rest)
         elif tool == "find":
-            for i, word in enumerate(rest):
-                if word in ("-exec", "-execdir", "-ok", "-okdir"):
-                    self.words([w for w in rest[i + 1 :] if w not in ("{}", ";", "+")] or ["$"])
-                    break
+            starts = [i for i, w in enumerate(rest) if w in ("-exec", "-execdir", "-ok", "-okdir")]
+            for i, end in zip(starts, [*starts, len(rest)][1:], strict=True):
+                self.words([w for w in rest[i + 1 : end] if w not in ("{}", ";", "+")] or ["$"])
         elif tool in ("awk", "gawk", "mawk"):
             if "system(" in "".join(rest) or "|" in "".join(rest) and "getline" in "".join(rest):
                 self.unknown(f"what '{tool}' runs isn't known")
@@ -427,28 +563,45 @@ class _Reader:
 
     def program(self, name: str, tool: str, rest: list[str], shown: str) -> None:
         """Without the token, but git's credentials are there (or the job may sign)."""
+        if rest and rest[0].startswith("+"):  # cargo +nightly
+            rest = rest[1:]
         plain = [w for w in rest if not re.match(r"-|\w+=", w)]
+        if rest and set(rest) <= {"--version", "-v", "-V", "--help"} or tool == "ssh-agent" and not plain:
+            return
         if tool in _SHELLS or _LANGUAGES.fullmatch(tool):
             self.interpreter(tool, rest, plain, shown)
-        elif tool in _BUILD_TOOLS:
-            if any(_LOUD_TASK.search(w) for w in plain):
-                self.unknown(f"'{shown}' may push with the checkout's token")
-        elif "/" in name:
-            _run_file(name, shown, self.scope, self.line)
-            if any(_PUSHES.search(w) for w in rest):
-                self.unknown(f"'{shown}' may push with the checkout's token")
-        elif tool in _TASKS:
-            texts = [t for file in _TASKS[tool] if (t := self.scope.file(file)) is not None]
-            elsewhere = {"-C", "-f", "--file", "--directory"} & set(rest)
-            if not texts or elsewhere or any(_PUSHES.search(t) for t in texts):
-                self.unknown(f"'{shown}' may push with the checkout's token")
-        elif rest and set(rest) <= {"--version", "-v", "-V", "--help"}:
-            return
+        elif "/" in name and tool not in _BUILD_TOOLS:
+            self.file(name, tool, shown, plain)
+        elif tool in _TASKS | _BUILD_TOOLS:
+            self.project(tool, shown, plain)
         elif tool in _SAFE_VERBS:
             if not plain or plain[0] not in _SAFE_VERBS[tool]:
                 self.unknown(f"'{shown}' may push with the checkout's token")
-        elif tool not in _NEVER_PUSH:
+        elif tool in ("npm-run-all", "run-s", "run-p", "concurrently"):
+            for word in plain:
+                script = word.removeprefix("npm:")
+                self.follow(word) if tool == "concurrently" and script == word else self.npm(
+                    "npm", ["run", script], shown
+                )
+        elif tool not in _NEVER_PUSH or any(_LOUD_TASK.search(w) for w in _targets(tool, rest)):
             self.unknown(f"'{shown}' may push with the checkout's token")
+
+    def file(self, path: str, tool: str, shown: str, words: Iterable[str]) -> None:
+        """A file of the project runs."""
+        texts = self.scope.files(path)
+        if not texts:
+            self.unknown(f"'{shown}' may push with the checkout's token: the file isn't here")
+            return
+        for text in texts:
+            if re.match(r"#!.*\b(?:ba|da|z)?sh\b", text) or path.endswith((".sh", ".bash")):
+                if (key := ("sh", text, self.scope.folders)) not in self.scope.state.read:
+                    self.scope.state.read.add(key)
+                    inner = replace(self.scope, env=frozenset(), depth=self.scope.depth + 1)
+                    read_script(text, inner, self.line)
+            elif GIT_PUSH.search(text):
+                self.pushes(shown)
+            else:
+                self.project(tool, shown, words)
 
     def interpreter(self, tool: str, rest: list[str], plain: list[str], shown: str) -> None:
         inline = next(
@@ -457,40 +610,38 @@ class _Reader:
         if inline is not None and tool not in ("source", ".") and "-m" not in rest[:inline]:
             code = rest[inline + 1] if inline + 1 < len(rest) else "$"
             if tool in _SHELLS:
-                read_script(code, replace(self.scope, depth=self.scope.depth + 1), self.line)
+                self.follow(code)
+            elif GIT_PUSH.search(code) or _PUSHERS.search(code):
+                self.unknown(f"what the text '{tool}' runs does isn't known")
             else:
-                self.pushes_in(code, f"the text '{tool}' runs")
+                self.project(tool, tool)
         elif "-m" in rest and tool.startswith(("python", "py")):
             at = rest.index("-m")
             module = rest[at + 1 : at + 2]
-            if module in (
-                ["build"],
-                ["venv"],
-                ["pip"],
-                ["unittest"],
-                ["compileall"],
-                ["json.tool"],
-                ["ensurepip"],
-            ):
-                return
-            self.words([*(module or ["$"]), *rest[at + 2 :]])
+            if module not in (["build"], ["venv"], ["pip"], ["unittest"], ["compileall"], ["ensurepip"]):
+                self.words([*(module or ["$"]), *rest[at + 2 :]])
         elif tool == "deno":
             if not plain or plain[0] not in _SAFE_VERBS["deno"]:
                 self.unknown(f"'{shown}' may push with the checkout's token")
-        elif not plain:
-            if rest and not set(rest) <= {"--version", "-v", "-V", "--help", "--test"}:
-                self.unknown(f"'{shown}' may push with the checkout's token")
-        elif tool == "ruby" and "-S" in rest:
-            self.unknown(f"'{shown}' may push with the checkout's token")
+        elif (
+            tool in ("source", ".")
+            and plain
+            and re.search(r"(?:^|/)activate$|\.cargo/env$|/(?:setvars|nvm)\.sh$", plain[0])
+        ):
+            return
+        elif tool == "node" and "--test" in rest or not plain:
+            self.project(tool, shown)
+        elif re.search(r"\$|\0", plain[0]):
+            self.unknown(f"what '{shown}' runs isn't known")
         else:
-            _run_file(plain[0], shown, self.scope, self.line)
+            self.file(plain[0], tool, shown, plain[1:])
 
     # --- npm ---
 
     def npm(self, tool: str, rest: list[str], shown: str) -> None:
         plain = [w for w in rest if not w.startswith("-")]
         verb = plain[0] if plain else ""
-        if "publish" in plain:
+        if "publish" in plain and verb != "run":
             if self.token:
                 self.add("packages:write", shown)
             self.scripts(
@@ -511,37 +662,41 @@ class _Reader:
                 return
         if not verb or verb in _NPM_SAFE:
             self.scripts(("preinstall", "install", "postinstall", "prepare"), shown, missing=False)
-        elif any(w in _NPM_ELSEWHERE or re.match(r"--(?:filter|prefix|cwd|workspace)", w) for w in rest):
-            self.unknown(f"'{shown}' may push with the checkout's token")
+        elif any(w in _NPM_ELSEWHERE or re.match(r"--(?:filter|prefix|cwd|workspace|dir)", w) for w in rest):
+            self.project(tool, shown, plain)
         elif tool == "bun" and verb in ("test", "build"):
             return
         else:
             name = (plain[1:] or [""])[0] if verb in ("run", "run-script") else verb
-            name = {"t": "test", "tst": "test"}.get(name, name)
-            if not self.scripts((f"pre{name}", name, f"post{name}"), shown, missing=True) and verb == name:
+            name = "test" if verb in ("t", "tst") else name
+            found = self.scripts(
+                (f"pre{name}", name, f"post{name}"), shown, missing="--if-present" not in rest
+            )
+            if not found and verb == name:
                 self.words([name, *rest[rest.index(verb) + 1 :]])  # yarn tsc: a tool of the project
 
     def scripts(self, names: tuple[str, ...], shown: str, missing: bool) -> bool:
         """Reads scripts of ``package.json``; whether the one in the middle is there."""
-        text = self.scope.file("package.json")
-        try:
-            known = json.loads(text)["scripts"] if text is not None else {}
-        except (ValueError, KeyError, TypeError):
-            known = {}
-        if not isinstance(known, dict):
-            known = {}
-        if text is None and missing:
+        texts, there = self.scope.files("package.json"), False
+        if not texts and missing:
             self.unknown(f"what '{shown}' runs isn't known: package.json isn't here")
             return True
-        for name in names:
-            if isinstance(known.get(name), str):
-                read_script(
-                    known[name], replace(self.scope, env=frozenset(), depth=self.scope.depth + 1), self.line
-                )
-        if missing and names[1] not in known and shown.split()[1:2] in (["run"], ["run-script"], ["test"]):
+        for text in texts:
+            try:
+                known = json.loads(text)["scripts"]
+            except (ValueError, KeyError, TypeError):
+                known = {}
+            for name in names if isinstance(known, dict) else ():
+                there |= name == names[1] and name in known
+                key = ("npm", text, name)
+                if isinstance(known.get(name), str) and key not in self.scope.state.read:
+                    self.scope.state.read.add(key)
+                    inner = replace(self.scope, env=frozenset(), depth=self.scope.depth + 1)
+                    read_script(known[name], inner, self.line)
+        if missing and not there and shown.split()[1:2] in (["run"], ["run-script"], ["test"]):
             self.unknown(f"what '{shown}' runs isn't known")
             return True
-        return names[1] in known
+        return there
 
     # --- docker ---
 
@@ -558,7 +713,7 @@ class _Reader:
                 if "login" not in rest:
                     self.unknown(f"what '{shown}' does with the token isn't known")
         elif re.search(r"\bgit\b", text) or (
-            "run" in rest and re.search(r"(?:^| )(?:-v|--volume|--mount)\b", text)
+            "run" in rest and ("compose" in rest or re.search(r"(?:^| )(?:-v|--volume|--mount)\b", text))
         ):
             self.unknown(f"'{shown}' may push with the checkout's token")
 
@@ -581,7 +736,7 @@ class _Reader:
             self.add("contents:read", "git submodule")
             if "foreach" in more:
                 inner = [w for w in more[more.index("foreach") + 1 :] if not w.startswith("--")]
-                read_script(" ".join(inner), replace(self.scope, depth=self.scope.depth + 1), self.line)
+                self.follow(" ".join(inner))
         elif verb == "config":
             if any(re.match(r"alias\.|core\.(?:hookspath|sshcommand)", w, re.IGNORECASE) for w in more):
                 self.unknown("git is given commands of its own")
@@ -638,6 +793,13 @@ class _Reader:
         about_pull = re.search(r"pull|\bpr\b|_pr\b|pr_", route, re.IGNORECASE)
         events = self.scope.wf.triggers() if about_pull or "|" not in wanted else set()
         self.add(wanted_for(wanted, events), tool)
+
+
+def _targets(tool: str, rest: list[str]) -> list[str]:
+    """The targets a build tool is asked for by name: they may be the project's own."""
+    if tool == "cmake":
+        return [w for before, w in zip(rest, rest[1:], strict=False) if before in ("--target", "-t")]
+    return [w for w in rest if not w.startswith("-")] if tool == "ninja" else []
 
 
 def _tool(name: str) -> str:

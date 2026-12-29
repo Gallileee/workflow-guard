@@ -29,7 +29,7 @@ from . import jscript
 from .expressions import WILDCARD, ExpressionError, context_paths, find_expressions
 from .flow import VALUE
 from .scripts import GITHUB_SCRIPT, action_name, scripts
-from .token_commands import GIT_PUSH, calls, may_push, read_script, route_needs, wanted_for
+from .token_commands import GIT_PUSH, calls, read_script, route_needs, wanted_for
 from .token_uses import ACTIONS, SETUP, TOKENLESS
 from .workflow import Step, Workflow, get, items, scalar
 
@@ -131,6 +131,8 @@ class State:
     """The token, for git: a checkout's, or one a script put into its configuration."""
     gh: bool = False
     """``gh`` is signed in with it."""
+    read: set[tuple[object, ...]] = field(default_factory=set)
+    """The files and scripts already followed: one may call itself."""
     oidc: bool = False
     """The job may ask for an OIDC token now (``write-all``), so a program nobody knows may do it."""
 
@@ -160,18 +162,22 @@ class Scope:
     def at(self, node: Node) -> int:
         return self.line or node.start_mark.line + 1
 
-    def file(self, path: str) -> str | None:
-        """The text of a file of the repository that a script names."""
+    def files(self, path: str) -> list[str]:
+        """The files of the repository a script may mean, in the folders it goes to."""
+        path = re.sub(r"^\$\{?GITHUB_WORKSPACE\}?/", "", path)
         if self.wf.repo is None or not path or re.search(r"^[/~]|[$\0*]", path):
-            return None
+            return []
         from .rules import _repo_file  # rules imports this module
 
+        found = []
         for folder in self.folders:
-            if "\0" not in folder and "$" not in folder:
-                found = _repo_file(str(self.wf.repo), posixpath.normpath(posixpath.join(folder, path)))
-                if found is not None:
-                    return found
-        return None
+            folder = re.sub(r"^\$\{?GITHUB_WORKSPACE\}?/?", "./", folder)
+            if re.search(r"[$\0]", folder):
+                return []  # it may be another file of that name
+            text = _repo_file(str(self.wf.repo), posixpath.normpath(posixpath.join(folder, path)))
+            if text is not None:
+                found.append(text)
+        return found
 
     def in_folder(self, node: Node | None) -> Scope:
         """With the ``working-directory`` of a step or of ``defaults``."""
@@ -378,7 +384,7 @@ def _github_script(step: Step, scope: Scope, given: _GivenStep) -> None:
     ):
         needs.unknown.append((line, "what the script does with the token isn't known"))
         return
-    _javascript(text, scope, line)
+    _javascript(text, replace(scope, folders=(".",)), line)
 
 
 _RUNS = re.compile(r"\bexec\w*\s*[.(]|\bspawn\w*\s*\(|child_process")
@@ -405,7 +411,10 @@ def _runs_commands(text: str, scope: Scope, line: int) -> None:
         return
     if GIT_PUSH.search(text):
         scope.needs.add("contents:write", line, "git push")
-    elif may_push(text):
+    started = [m[2] for m in re.finditer(r"\b(?:exec|spawn)\w*\s*(?:\.\s*\w+\s*)?\(\s*(['\"`])(.*?)\1", text)]
+    if len(started) != len(re.findall(r"\b(?:exec|spawn)\w*\s*(?:\.\s*\w+\s*)?\(", text)) or any(
+        command.split()[:1] != ["git"] for command in started
+    ):
         scope.needs.unknown.append((line, "what the commands of the script do isn't known"))
 
 
@@ -423,7 +432,6 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
     names = calls()[0]
     merged = any(value == "endpoint" for _, value in tokens)
     files, given_to = _required(scope, tokens), _bound(tokens)
-    declared_here = False
     i = 0
     while i < len(tokens):
         kind, value = tokens[i]
@@ -442,7 +450,6 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
             path, called = path[: path.index("endpoint")], True
         if not path and i < len(tokens) and tokens[i][1] in (",", "}", ")", "="):
             if inner and _is_parameter(tokens, i):
-                declared_here = True
                 continue
             if files is not None and tokens[i - 2][1] != ":" and _callee(tokens, i - 1) in given_to:
                 continue  # handed to a file of the repository, which is read below
@@ -473,22 +480,45 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
             needs.unknown.append((line, why))
             return
         needs.add(wanted_for(wanted, events), line, shown)
-    if inner and not declared_here and re.search(r"\bexports\b|export\s", text) and _takes_any(tokens):
-        needs.unknown.append((line, "a file the script requires uses 'github' under another name"))
+    if _another_name(tokens, names):
+        needs.unknown.append((line, "the script uses 'github' under another name"))
+        return
+    if files is None and scope.state.git and _requires(tokens):
+        needs.unknown.append((line, "a file the script requires can't be read"))
         return
     for file, code in files or ():
         if scope.depth > 5:
             needs.unknown.append((line, "scripts that require each other go too deep"))
             return
         folder = replace(scope, depth=scope.depth + 1, folders=(posixpath.dirname(file) or ".",))
-        _runs_commands(code, scope, line)
-        _javascript(code, folder, line, inner=True)
+        if (key := ("js", file)) not in scope.state.read:
+            scope.state.read.add(key)
+            _runs_commands(code, scope, line)
+            _javascript(code, folder, line, inner=True)
 
 
-def _takes_any(tokens: list[tuple[str, object]]) -> bool:
-    """Does the file use something that may be ``github`` without calling it so?"""
-    names = {str(value) for kind, value in tokens if kind == "name"}
-    return bool(names & {"rest", "octokit", "graphql", "paginate", "request"} or "github" in names)
+def _another_name(tokens: list[tuple[str, object]], names: Mapping[str, str]) -> bool:
+    """Is a call like ``x.pulls.merge(...)`` made on anything but ``github`` itself?"""
+    for i in range(len(tokens) - 2):
+        if tokens[i][0] != "name" or tokens[i + 1][1] not in (".", "?.") or tokens[i + 2][0] != "name":
+            continue
+        if f"{tokens[i][1]}.{tokens[i + 2][1]}".lower() not in names:
+            continue
+        at = i
+        while at >= 2 and tokens[at - 1][1] in (".", "?.") and tokens[at - 2][0] == "name":
+            at -= 2
+        if tokens[at] != ("name", "github") or (at and tokens[at - 1][1] in (".", "?.")):
+            return True
+    return False
+
+
+def _requires(tokens: list[tuple[str, object]]) -> bool:
+    """Does it load something that isn't a package?"""
+    for i, (kind, value) in enumerate(tokens[:-2]):
+        if kind == "name" and value in ("require", "import") and tokens[i + 1][1] == "(":
+            if tokens[i + 2][0] != "str" or re.match(r"\.{0,2}/|\0", str(tokens[i + 2][1])):
+                return True
+    return False
 
 
 def _bound(tokens: list[tuple[str, object]]) -> set[str]:
@@ -554,9 +584,9 @@ def _required(scope: Scope, tokens: list[tuple[str, object]]) -> list[tuple[str,
         path = re.sub(r"^\0/", "", path)  # `${process.env.GITHUB_WORKSPACE}/...`
         if path.startswith("."):
             path = posixpath.normpath(posixpath.join(scope.folders[0], path))
-        for name in (path, f"{path}.js", f"{path}.cjs"):
-            if VALUE not in name and (text := replace(scope, folders=(".",)).file(name)) is not None:
-                found.append((name, text))
+        for name in (path, f"{path}.js", f"{path}.cjs", f"{path}/index.js"):
+            if VALUE not in name and (texts := replace(scope, folders=(".",)).files(name)):
+                found.append((name, texts[0]))
                 break
         else:
             return None
