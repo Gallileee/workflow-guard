@@ -344,6 +344,8 @@ def _other_shell(text: str, shell: str, scope: Scope, line: int, token: bool) ->
         reader.unknown(f"what the {shell} script does with the token isn't known")
     elif GIT_PUSH.search(text):
         reader.pushes("git push")
+    elif _PUSHERS.search(text):
+        reader.unknown(f"the {shell} script may push with the checkout's token")
     elif re.match(r"pwsh|powershell|cmd|msys2|wsl", shell):
         for row in re.split(r"[\n;|]|&&", re.sub(r"[`^]\r?\n", " ", text)):
             words = row.strip().lstrip("&@").replace('"', "").replace("'", "").split()
@@ -575,7 +577,11 @@ class _Reader:
         elif tool in _TASKS | _BUILD_TOOLS:
             self.project(tool, shown, plain)
         elif tool in _SAFE_VERBS:
-            if not plain or plain[0] not in _SAFE_VERBS[tool]:
+            if (
+                not plain
+                or plain[0] not in _SAFE_VERBS[tool]
+                or (plain[0] == "pub" and {"run", "global"} & {*plain})
+            ):
                 self.unknown(f"'{shown}' may push with the checkout's token")
         elif tool in ("npm-run-all", "run-s", "run-p", "concurrently"):
             for word in plain:

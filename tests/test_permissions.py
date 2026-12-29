@@ -557,6 +557,8 @@ def test_a_project_in_which_nothing_pushes(tmp_path, command):
         ("coverage run release.py", {}),
         ("cmake --build b --target deploy-docs", {}),
         ("ninja push-docs", {}),
+        ("dart pub global run x", {}),
+        ("pkgdown::deploy_to_branch()\n  shell: Rscript {0}", {}),
         ("docker compose run app make x", {}),
         ("./gradlew final", {}),
         ("Rscript -e 'pkgdown::deploy_to_branch()'", {}),

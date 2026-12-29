@@ -357,14 +357,16 @@ workflow-guard follows them and looks up what is done with the token:
 A token of your own (`token: ${{ secrets.PAT }}`) needs no permissions, so those calls don't count. Comments and labels take
 `issues` or `pull-requests`, whichever the workflow's events are about, and both when they don't say.
 
-Every command that could use the token has to be a known one, or written out in a file of the repository that is read
-(`token_commands.py`: about 300 tools and their harmless subcommands; `make`, `npm run` and scripts are followed into their files).
+With the token in reach, every command has to be a known one (`token_commands.py`), and may name the token only where it is looked at:
+in `gh`, `curl`, `git` or a login. With only git's credentials in reach, compilers, linters and test runners are trusted not to push;
+shell scripts and the scripts of `package.json` are read; and where any other program of the project runs (`make`, `python x.py`,
+`gradlew`), no file of the repository may push or name a tool that does, because what the program calls can't be seen.
 As soon as something isn't understood (an action not in the table, a GraphQL call, a program nobody listed), the finding names
 it with its line, and `--fix` leaves the file's permissions alone. It also adds none to a reusable workflow: one that asks for
 more than its caller allows doesn't start.
 
-On 654 public workflows, the jobs that already have `permissions:` were compared with what comes out here: of 754 jobs that are
-understood, 294 are the same. The other differences were read in part, all those that looked like something missed here: most
+On 654 public workflows, the jobs that already have `permissions:` were compared with what comes out here: of 750 jobs that are
+understood, 287 are the same. The other differences were read in part, all those that looked like something missed here: most
 are permissions their authors grant and nothing uses, or a workflow-level grant meant for another job. Still, **read the diff and watch the first run**: a missing permission fails
 with `Resource not accessible by integration`.
 

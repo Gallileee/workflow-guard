@@ -12,15 +12,16 @@ Done:
 - `grant.py`: `--fix` for WG002 and WG003. `Finding.advice`, apart from the message, so that baselines and code scanning still
   know the finding.
 
-Measured on the corpus (654 files): 145 files have no `permissions:`; 57 are fixed, though the corpus has only the workflow
-files (a local action or script that isn't there counts as unknown). Every job of those files was read. Of 754 understood jobs
-with permissions, 294 have exactly what comes out here. The findings are the same as v0.51.0's but for the advice, and
+Measured on the corpus (654 files): 145 files have no `permissions:`; 59 are fixed, though the corpus has only the workflow
+files (a local action or script that isn't there counts as unknown). Every job of those files was read. Of 750 understood jobs
+with permissions, 287 have exactly what comes out here. The findings are the same as v0.51.0's but for the advice, and
 the time too (7.2 s against 6.9 s).
 
 What the independent test changed: the first version named the commands that look like they push and let the others pass. The
 tester found over 50 that got through (`uv run mkdocs gh-deploy`, `git subtree push`, `"$@"`, a token written to `$GITHUB_ENV`), each of
-which would have broken a workflow after `--fix`. Now a command passes only if it is listed as harmless. That costs 14 of the
-71 files, where the corpus lacks the scripts anyway. Also fixed: a second `--fix` that changed a caller, four actions with
+which would have broken a workflow after `--fix`. Now a command passes only if it is listed as harmless. A second
+round got through chains of files (Makefile, Python, an import), so where a program of the project runs the whole repository is
+searched for anything that pushes. All that costs 12 of the 71 files; the corpus lacks the scripts anyway. Also fixed: a second `--fix` that changed a caller, four actions with
 options that need more, and options of `gh api` and `curl` written together.
 
 Next steps:

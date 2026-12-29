@@ -17,8 +17,9 @@ contents: read; 'release' needs contents: write (softprops/action-gh-release)
 - It follows the `GITHUB_TOKEN` through a job: into the inputs of about 230 widely used actions, the calls of
   `actions/github-script` (looked up in GitHub's own table of permissions), `gh` and `curl` commands, `git push` with the
   checkout's credentials, local actions, called workflows and `require`d scripts.
-- Every command that could use the token has to be a known one, or in a file of the repository that is. What isn't
-  understood is said, with its line, and then nothing is written: a wrong guess would break the workflow.
+- With the token in reach, every command has to be a known one. With only git's credentials in reach, scripts are read, and
+  where another program of the project runs, no file of the repository may push. What isn't understood is said, with its
+  line, and then nothing is written: a wrong guess would break the workflow.
 - WG003 (`write-all`) gets the same advice and fix.
 - With the permissions in place, the same `--fix` can also repair checkouts (WG006) that it had to leave alone.
 
