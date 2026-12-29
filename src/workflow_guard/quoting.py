@@ -245,6 +245,11 @@ class _Shell:
                     if heredocs:
                         raise Unclear
                     return i
+                command.pattern = cases > 0
+                for one in reversed(self.commands):
+                    one.pattern |= one.piped_to is not None and one.piped_to.pattern
+                    if not one.pattern:
+                        break
                 command = self.new(parent, array)
             else:
                 current().text += c
@@ -397,6 +402,7 @@ class _Shell:
                 break
             end = line_end + 1
         end = min(end, len(self.text))
+        command.body += self.text[i:end]
         if raw:
             self.refuse(i, end, command, None, "nothing is replaced in a quoted heredoc")
         else:
@@ -425,6 +431,14 @@ class _Shell:
             place.bare = True
             place.alone = word.text == VALUE and command.name not in _ONE_WORD
             place.option = at > 0 and _TAKES_A_VALUE.fullmatch(command.words[at - 1].text) is not None
+
+
+def read_shell(script: str, exprs: Sequence[Expression]) -> tuple[list[Command], set[str]]:
+    """The commands of a bash or sh script, and the names of its functions."""
+    shell = _Shell(script, exprs)
+    shell.code(0, "", None)
+    shell.functions |= {c.args()[1] for c in shell.commands if c.args()[:1] == ["function"] and c.args()[1:]}
+    return shell.commands, shell.functions
 
 
 def in_shell(script: str, exprs: Sequence[Expression]) -> list[Place]:

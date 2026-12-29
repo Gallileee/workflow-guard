@@ -45,7 +45,7 @@ def annotation(finding: Finding) -> str:
     title = f"{finding.rule_id} {name}".strip()
     return _command(
         COMMAND[finding.severity],
-        f"[{finding.severity}] {finding.message}",
+        f"[{finding.severity}] {finding.text}",
         file=finding.path,
         line=finding.line,
         col=finding.column,

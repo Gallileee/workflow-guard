@@ -4,6 +4,28 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
+## v0.52.0 — Which `permissions:` a job needs
+
+WG002 used to say that `permissions:` is missing and to suggest `contents: read`, which breaks a job that comments on an
+issue or publishes a release. Now it says what each job needs, and `--fix` writes it:
+
+```
+ci.yml:4:1: WG002 [medium] no 'permissions:' at the top or in job(s) test, release; ... From their steps: 'test' needs
+contents: read; 'release' needs contents: write (softprops/action-gh-release)
+```
+
+- It follows the `GITHUB_TOKEN` through a job: into the inputs of about 230 widely used actions, the calls of
+  `actions/github-script` (looked up in GitHub's own table of permissions), `gh` and `curl` commands, `git push` with the
+  checkout's credentials, local actions, called workflows and `require`d scripts.
+- With the token in reach, every command has to be a known one. With only git's credentials in reach, scripts are read, and
+  where another program of the project runs, no file of the repository may push. What isn't understood is said, with its
+  line, and then nothing is written: a wrong guess would break the workflow.
+- WG003 (`write-all`) gets the same advice and fix.
+- With the permissions in place, the same `--fix` can also repair checkouts (WG006) that it had to leave alone.
+
+`--fix` changes more than before; `--fix --ignore WG002,WG003` leaves permissions as they are. Findings stay the same to a
+baseline and to code scanning: the advice is not part of what they are recognised by.
+
 ## v0.51.0 — `--fix` repairs scripts and checkouts
 
 `--fix` could only pin actions. Now it also repairs the findings that have a mechanical fix:

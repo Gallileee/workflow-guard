@@ -47,6 +47,7 @@ from .expressions import (
     matches,
 )
 from .model import Finding, Severity
+from .permissions import WRITE_ALL, advice, without_own
 from .scripts import Script, scripts
 from .shell import always_fails, api_fails, script_outputs
 from .taint import INPUT, OUTSIDER, TOJSON, Taint, Tracker
@@ -139,10 +140,10 @@ def _check_uses(wf: Workflow, node: Node) -> Iterator[Finding]:
 def missing_permissions(wf: Workflow) -> Iterator[Finding]:
     if get(wf.root, "permissions") is not None:
         return
-    without = [job_id for job_id, job in wf.jobs() if get(job, "permissions") is None]
+    without = without_own(wf)
     if without:
         node = key_node(wf.root, "jobs") or wf.root
-        yield _at(
+        finding = _at(
             wf,
             node,
             "WG002",
@@ -152,15 +153,17 @@ def missing_permissions(wf: Workflow) -> Iterator[Finding]:
             + "; the GITHUB_TOKEN gets the repository default, which may allow writes."
             " Add e.g. 'permissions: contents: read'",
         )
+        yield replace(finding, advice=advice(wf, without))
 
 
 def write_all(wf: Workflow) -> Iterator[Finding]:
-    candidates: list[tuple[str, Node | None]] = [("workflow", get(wf.root, "permissions"))]
-    candidates += [(f"job '{job_id}'", get(job, "permissions")) for job_id, job in wf.jobs()]
-    for where, node in candidates:
-        if scalar(node) == "write-all":
-            yield _at(
-                wf, node, "WG003", Severity.HIGH, f"{where} grants 'write-all'; list only the scopes it needs"
+    candidates = [("workflow", get(wf.root, "permissions"), without_own(wf))]
+    candidates += [(f"job '{job_id}'", get(job, "permissions"), [job_id]) for job_id, job in wf.jobs()]
+    for where, node, job_ids in candidates:
+        if scalar(node) == WRITE_ALL:
+            message = f"{where} grants 'write-all'; list only the scopes it needs"
+            yield replace(
+                _at(wf, node, "WG003", Severity.HIGH, message), advice=advice(wf, job_ids) if job_ids else ""
             )
 
 
@@ -2020,7 +2023,8 @@ RULES: tuple[Rule, ...] = (
         help=(
             "Without permissions: the GITHUB_TOKEN gets the repository's default, which may be "
             "read/write for everything. Add permissions: contents: read at the top and widen it per "
-            "job only where needed."
+            "job only where needed. The finding says what each job needs, as far as its steps show it; "
+            "workflow-guard --fix writes it when every job is understood."
         ),
     ),
     Rule(
