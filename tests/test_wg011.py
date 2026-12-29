@@ -7,7 +7,7 @@ import pytest
 
 from workflow_guard.calls import link_local_calls
 from workflow_guard.model import Severity
-from workflow_guard.rules import check
+from workflow_guard.rules import cache_poisoning, check
 from workflow_guard.workflow import Workflow
 
 SHA = "a" * 40
@@ -459,9 +459,8 @@ def test_nothing_opened(on, extra):
 # --- releases split over local actions and called workflows ---------------------------------------
 
 
-def project(root, **files: str):
-    """Write ``.github/<name>`` files and return each one's WG011 findings as (line, message).
-    ``name`` is ``act_x`` for an action, ``wf_x`` for a workflow."""
+def write(root, files: dict[str, str]) -> dict[str, Workflow]:
+    """Write files under ``.github``: ``act_x`` is an action, ``wf_x`` a workflow."""
     loaded = {}
     for name, text in files.items():
         kind, _, short = name.partition("_")
@@ -471,8 +470,14 @@ def project(root, **files: str):
         path.write_text(textwrap.dedent(text))
         loaded[name] = Workflow.load(path, str(path))
     link_local_calls(list(loaded.values()))
+    return loaded
+
+
+def project(root, **files: str) -> dict[str, list[tuple[int, str]]]:
+    """Each file's WG011 findings as (line, message)."""
     return {
-        name: [(f.line, f.message) for f in check(wf) if f.rule_id == "WG011"] for name, wf in loaded.items()
+        name: [(f.line, f.message) for f in check(wf) if f.rule_id == "WG011"]
+        for name, wf in write(root, files).items()
     }
 
 
@@ -711,14 +716,12 @@ def test_a_caller_of_pull_requests_releases_nothing(tmp_path):
 
 def test_loops_and_calls_that_multiply_end(tmp_path):
     files = {f"act_a{i}": composite(use(f"a{i + 1}"), use(f"a{i + 1}")) for i in range(20)}
-    files["act_a20"] = composite(CACHE)
-    files |= {
-        f"wf_w{i}": f"on: workflow_call\njobs:\n  x:\n{call(f'w{i + 1}')}  y:\n    needs: x\n{call(f'w{i + 1}')}"
-        for i in range(20)
-    }
+    twice = "on: workflow_call\njobs:\n  x:\n{0}  y:\n    needs: x\n{0}"
+    files |= {f"wf_w{i}": twice.format(call(f"w{i + 1}")) for i in range(20)}
     files["wf_w20"] = f"on: workflow_call\njobs:\n  x:\n{call('w0')}"  # and round again
-    files["wf_ci"] = calls(call("w0"), own(use("a0"), DOWNLOAD, PUBLISH))
+    files["wf_ci"] = calls(call("w0") + "  own:\n" + own(CACHE, use("a0"), PUBLISH), call("w0"))
+    loaded = write(tmp_path, files)
     start = time.perf_counter()
-    found = project(tmp_path, **files)
-    assert time.perf_counter() - start < 10
-    assert len(found["wf_ci"]) == 1
+    found = {name: list(cache_poisoning(wf)) for name, wf in loaded.items()}
+    assert time.perf_counter() - start < 5
+    assert [name for name, hits in found.items() for _ in hits] == ["wf_ci"]
