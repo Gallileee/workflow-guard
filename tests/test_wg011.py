@@ -352,6 +352,27 @@ def test_other_artifacts_or_no_needs():
     assert wg011(TWO_JOBS.format(up="dist", needs="[]", down="name: dist")) == []
 
 
+@pytest.mark.parametrize(
+    ("up", "down", "expected"),
+    [
+        ("'dist-${{ matrix.os }}'", "pattern: dist-*", 1),
+        ("'${{ matrix.os }}'", "name: dist", 1),
+        ("'dist-${{ matrix.os }}-x64'", "name: dist-linux-x64", 1),
+        ("'dist-${{ matrix.os }}'", "name: 'dist-${{ matrix.system }}'", 1),
+        ("'d-${{ matrix.os }}'", "pattern: '{d-*,e-*}'", 1),
+        ("'${{ matrix.os }}'", "", 1),
+        ("dist-1", "pattern: 'dist-?'", 1),
+        ("'test-results-${{ matrix.os }}'", "pattern: dist-*", 0),
+        ("'test results for ${{ matrix.os }}'", "name: dist", 0),
+        ("'dist-${{ matrix.os }}-logs'", "pattern: 'dist-*-zip'", 0),
+        ("'dist-${{ matrix.os }}-logs'", "name: dist-linux", 0),
+        ("'logs-${{ matrix.os }}'", "name: 'dist-${{ matrix.os }}'", 0),
+    ],
+)
+def test_names_that_are_only_partly_known(up, down, expected):
+    assert len(wg011(TWO_JOBS.format(up=up, needs="build", down=down))) == expected
+
+
 def test_a_local_action_that_restores_a_cache(tmp_path):
     action = tmp_path / ".github" / "actions" / "setup" / "action.yml"
     flow = tmp_path / ".github" / "workflows" / "ci.yml"

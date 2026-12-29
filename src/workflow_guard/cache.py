@@ -243,13 +243,26 @@ def artifact(step: Step, way: str, run: Run) -> tuple[str, str] | None:
 
 
 def same_artifact(uploaded: tuple[str, str], downloaded: tuple[str, str]) -> bool:
-    """Whether a download may get the upload. Names with ``${{ }}`` or patterns: maybe."""
-    up, (down, pattern) = uploaded[0] or "artifact", downloaded
-    if "${{" in up + down + pattern:
+    """Whether a download may get the upload: an expression may stand for any text."""
+    down, pattern = downloaded
+    if not down and not pattern:
         return True
-    if down:
-        return up == down
-    if pattern:
-        regex = re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".")
-        return bool(re.fullmatch(regex, up)) or bool(re.search(r"[\[{(!]", pattern))
-    return True
+    name = _ends(uploaded[0] or "artifact")
+    wanted = _ends(down) if down else _ends(pattern, "*?[]{}()!+@")
+    if len(name) == len(wanted) == 1:
+        return name == wanted
+    if len(name) == 1 or len(wanted) == 1:
+        (text,), (start, end) = sorted((name, wanted), key=len)
+        return len(text) >= len(start + end) and text.startswith(start) and text.endswith(end)
+    starts, ends = sorted((name[0], wanted[0]), key=len), sorted((name[1], wanted[1]), key=len)
+    return starts[1].startswith(starts[0]) and ends[1].endswith(ends[0])
+
+
+def _ends(text: str, wild: str = "") -> list[str]:
+    """The text before the first and after the last part that isn't fixed (an expression, or one
+    of the characters in ``wild``); the text alone when all of it is."""
+    for expr in reversed(list(find_expressions(text))):
+        text = text[: expr.start] + "\0" + text[expr.end :]
+    special = f"[{re.escape(wild)}\0]"
+    found = re.search(f"{special}(?:.*{special})?", text, re.DOTALL)
+    return [text[: found.start()], text[found.end() :]] if found else [text]
