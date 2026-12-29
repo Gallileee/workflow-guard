@@ -48,10 +48,11 @@ from .expressions import (
 )
 from .model import Finding, Severity
 from .permissions import WRITE_ALL, advice, without_own
+from .runs import RunJob, RunStep, jobs_of, runs, steps_of
 from .scripts import Script, scripts
 from .shell import always_fails, api_fails, script_outputs
 from .taint import INPUT, OUTSIDER, TOJSON, Taint, Tracker
-from .workflow import Step, Workflow, get, items, key_node, scalar
+from .workflow import Step, Workflow, get, items, key_node, needed_jobs, needs, scalar
 
 _T = TypeVar("_T")
 
@@ -429,7 +430,7 @@ def _job_keeps_forks_out(wf: Workflow, job_id: str, profile: str, seen: frozense
     if _keeps_forks_out(job, profile):
         return True
     results = {
-        name: "skipped" for name in _needs(job) if _job_keeps_forks_out(wf, name, profile, seen | {job_id})
+        name: "skipped" for name in needs(job) if _job_keeps_forks_out(wf, name, profile, seen | {job_id})
     }
     return bool(results) and not _runs_anyway(job, results, wf, profile)
 
@@ -493,16 +494,16 @@ def _fork_note(wf: Workflow, step: Step, profile: str) -> str:
     for node, subject in ((step.node, "its 'if:'"), (job, "the job's 'if:'")):
         if note := _fork_if_note(node, subject, profile):
             return note
-    results = {name: "skipped" for name in _needs(job) if _job_keeps_forks_out(wf, name, profile)}
+    results = {name: "skipped" for name in needs(job) if _job_keeps_forks_out(wf, name, profile)}
     if results and (functions := _runs_anyway(job, results, wf, profile)):
         return (
             f" (job '{next(iter(results))}', which it needs, keeps forks out, but this job's 'if:' uses"
             f" {_function_words(functions)}, so it runs anyway)"
         )
-    for name in _needed_jobs(wf, step.job_id):
+    for name in needed_jobs(wf, step.job_id):
         if note := _fork_if_note(jobs[name], f"the 'if:' of job '{name}', which it needs,", profile):
             return note
-        guards = [n for n in _needs(jobs[name]) if _job_keeps_forks_out(wf, n, profile)]
+        guards = [n for n in needs(jobs[name]) if _job_keeps_forks_out(wf, n, profile)]
         if guards and (functions := _runs_anyway(jobs[name], dict.fromkeys(guards, "skipped"), wf, profile)):
             return (
                 f" (job '{name}', which it needs, runs past job '{guards[0]}', which keeps forks out:"
@@ -1546,8 +1547,8 @@ def _failure_after(wf: Workflow, job: Node | None, results: dict[str, str]) -> o
     them), else unknown."""
     if "failure" in results.values():
         return True
-    needs = _needs(job)
-    if all(name in results for name in needs) and not any(_needed_jobs(wf, name) for name in needs):
+    direct = needs(job)
+    if all(name in results for name in direct) and not any(needed_jobs(wf, name) for name in direct):
         return False
     return UNKNOWN
 
@@ -1560,7 +1561,7 @@ def _needed_results(wf: Workflow, job_id: str, seen: frozenset[str] = frozenset(
     the needed job's outputs: when the stop is skipped, this job is skipped too."""
     job = wf.job.get(job_id)
     results = {}
-    for name in _needs(job):
+    for name in needs(job):
         result = _stranger_result(wf, name, seen | {job_id})
         if result is None and any(_covers_through(wf, stop, name, job) for stop in _stops(wf, name)):
             result = "failure"
@@ -1616,15 +1617,6 @@ def _stranger_result(wf: Workflow, job_id: str, seen: frozenset[str] = frozenset
     return "failure" if _stop_step(wf, job_id) is not None else None
 
 
-def _needs(job: Node | None) -> list[str]:
-    needs = get(job, "needs")
-    if isinstance(needs, ScalarNode):
-        return [needs.value]
-    if isinstance(needs, SequenceNode):
-        return [n.value for n in needs.value if isinstance(n, ScalarNode)]
-    return []
-
-
 @_per_job
 def _job_checks_commenter(wf: Workflow, job_id: str, seen: frozenset[str] = frozenset()) -> bool:
     """The job's ``if:`` checks who commented, or reads the answer of a permission step in a
@@ -1636,24 +1628,10 @@ def _job_checks_commenter(wf: Workflow, job_id: str, seen: frozenset[str] = froz
         return False
     if _commenter_gate(job)[0]:
         return True
-    if any(_needed_answer_gate(wf, job, name)[0] for name in _needs(job)):
+    if any(_needed_answer_gate(wf, job, name)[0] for name in needs(job)):
         return True
     results = _needed_results(wf, job_id, seen)
     return bool(results) and not _runs_anyway(job, results, wf)
-
-
-def _needed_jobs(wf: Workflow, job_id: str) -> list[str]:
-    """Every job ``job_id`` needs, directly or further up, nearest first."""
-    jobs = wf.job
-    found: list[str] = []
-    queue = _needs(jobs.get(job_id))
-    while queue:
-        name = queue.pop(0)
-        if name in found or name == job_id or name not in jobs:
-            continue
-        found.append(name)
-        queue.extend(_needs(jobs[name]))
-    return found
 
 
 def _checks_out_pr(step: Step) -> bool:
@@ -1683,7 +1661,7 @@ def _uses_secrets(node: Node, skip: tuple[Node, ...] = ()) -> set[str]:
 def _failed_try(wf: Workflow, job_id: str) -> str:
     """For ``_why_open``: a script of the job, or of one it needs, that means to stop a commenter
     but lets some through ("" if there is none)."""
-    for name in (job_id, *_needed_jobs(wf, job_id)):
+    for name in (job_id, *needed_jobs(wf, job_id)):
         for step in wf.job_steps(name):
             script = scalar(get(step.node, "run")) or ""
             tries = _permission_check(step) is None and _ALWAYS_FAILS.search(script)
@@ -1738,7 +1716,7 @@ def _why_open(
         note = _weak_note(node, "its 'if:'")
         if note:
             return note
-    needed = _needed_jobs(wf, job_id)
+    needed = needed_jobs(wf, job_id)
     for name in needed:
         note = _weak_note(jobs[name], f"the 'if:' of job '{name}', which it needs,")
         if note:
@@ -1931,67 +1909,66 @@ def _opened_caches(wf: Workflow) -> Iterator[Finding]:
         yield replace(finding, about="jobs " + ", ".join(sorted(open_jobs[id(mode)])))
 
 
-def _cached_builds(
-    wf: Workflow, job_id: str, lookup: cache.Lookup, before: int | None = None
-) -> Iterator[tuple[int, Step, str]]:
-    """The job's steps that restore a cache in this run (position, step, action), up to and
-    including position ``before``."""
-    job = wf.job.get(job_id)
-    if (scalar(_cache_mode(wf, job)) or "") in cache.NO_RESTORE or not cache.may_run(job, lookup):
-        return
-    for i, step in enumerate(wf.job_steps(job_id)):
-        if before is not None and i > before:
-            return
-        if cache.may_run(step.node, lookup) and (action := cache.restores(wf, step, lookup)):
-            yield i, step, action
-
-
 def _released_caches(wf: Workflow) -> Iterator[Finding]:
     """Caches restored by a job before it publishes, or by a job whose artifacts another one
-    downloads and publishes."""
+    downloads and publishes; with local actions and called workflows written out (see ``runs``)."""
     reported: set[int] = set()
-    for lookup in cache.runs(wf):
-        for job_id, job in wf.jobs():
-            if not cache.may_run(job, lookup):
-                continue
-            steps = wf.job_steps(job_id)
-            published = [
-                (i, how)
-                for i, step in enumerate(steps)
-                if cache.may_run(step.node, lookup) and (how := cache.publishes(step, lookup))
-            ]
+    for run in runs(wf):
+        jobs = [(job, steps_of(job)) for job in jobs_of(wf, run)]
+        for job, steps in jobs:
+            published = [(i, how) for i, s in enumerate(steps) if (how := cache.publishes(s.step, s.run))]
             if not published:
                 continue
             last, how = published[-1]
-            hits = [(s, a, "this job then publishes") for _, s, a in _cached_builds(wf, job_id, lookup, last)]
-            downloads = [d for s in steps[:last] if (d := cache.artifact(s, "actions/download-artifact"))]
-            for name in _needed_jobs(wf, job_id) if downloads else ():
+            does = f"with '{how}'"
+            if steps[last].site is not steps[last].step:
+                does += f" (in {steps[last].site.uses})"
+            hits = [(job, s, a, f"this job then publishes {does}") for s, a in _restored(job, steps, last)]
+            downloads = [d for s in steps[:last] if (d := cache.artifact(s.step, "download", s.run))]
+            for other, others in jobs if downloads else ():
+                if not job.after(other):
+                    continue
                 uploads = [
                     i
-                    for i, s in enumerate(wf.job_steps(name))
-                    if (up := cache.artifact(s, "actions/upload-artifact"))
+                    for i, s in enumerate(others)
+                    if (up := cache.artifact(s.step, "upload", s.run))
                     and any(cache.same_artifact(up, down) for down in downloads)
                 ]
                 if uploads:
-                    where = f"job '{job_id}' publishes this job's artifacts"
-                    hits += [(s, a, where) for _, s, a in _cached_builds(wf, name, lookup, uploads[-1])]
-            for step, action, where in hits:
-                if id(step.node) in reported:
+                    where = f"job '{' / '.join(job.path)}' publishes this job's artifacts {does}"
+                    hits += [(other, s, a, where) for s, a in _restored(other, others, uploads[-1])]
+            images = {id(steps[i].step.node) for i, _ in published}
+            for origin, step, action, where in hits:
+                if origin.calls and origin.calls[:1] == job.calls[:1]:
+                    continue  # all of it is in the called workflow, which has its own finding
+                node = origin.calls[0] if origin.calls else step.site.node
+                if id(node) in reported:
                     continue
-                reported.add(id(step.node))
-                if any(step.node is steps[i].node for i, _ in published):
-                    does = f"{action} publishes an image built from a cache"
+                reported.add(id(node))
+                if origin.calls:
+                    action += f" (in {scalar(get(node, 'uses'))})"
+                if origin is job and id(step.step.node) in images:
+                    text = f"{action} publishes an image built from a cache"
                 else:
-                    does = f"{action} restores a cache and {where} with '{how}'"
+                    text = f"{action} restores a cache and {where}"
                 yield _at(
                     wf,
-                    get(step.node, "uses") or step.node,
+                    get(node, "uses") or node,
                     "WG011",
                     Severity.LOW,
-                    f"{does}: files another workflow run left"
+                    f"{text}: files another workflow run left"
                     " in the cache can end up in the release. Build releases without a cache"
                     " ('cache-mode: none' on the job, or turn it off in this step)",
                 )
+
+
+def _restored(job: RunJob, steps: list[RunStep], last: int) -> Iterator[tuple[RunStep, str]]:
+    """The steps up to position ``last`` that restore a cache, with the action that does."""
+    if any(mode in cache.NO_RESTORE for mode in job.modes):
+        return
+    for step in steps[: last + 1]:
+        if action := cache.restores(step.wf, step.step, step.run):
+            yield step, action
 
 
 def cache_poisoning(wf: Workflow) -> Iterator[Finding]:

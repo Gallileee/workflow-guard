@@ -1,5 +1,33 @@
 # Progress log
 
+## 2026-12-29: WG011 follows releases over files
+
+Why: next step 3 of the entry below. Releases split into `setup`, `build.yml` and `release.yml` were mostly missed.
+
+Acceptance criteria: docs/plans/2026-12-29-follow-releases.md.
+
+Done:
+- `runs.py`: `jobs_of` and `steps_of` write a run out, `called` gives the callee its inputs. WG011 asks about that list.
+- Artifact names with an expression are compared by their fixed ends.
+
+Measured: the old corpus has the workflows its search found and no actions, so it can't show this. A second one
+(`corpus-local`, 199 public repositories whose releases use local actions or called workflows, 2,611 files) has all of both. WG011
+goes from 202 findings to 253: 61 new places in 31 repositories, 10 gone. The 10 were read by hand and were wrong: five
+actions that are told not to cache, five artifacts the release doesn't download. The list of new ones was read, and
+seven repositories were looked up in their files (which showed the need to compare artifact names better); the other
+files were not opened. In the old corpus one finding is gone (an artifact
+with another name). All other rules say the same in both, and the time is the same.
+
+Mutation checks: 27 mutants; 9 survived the first tests, 4 still do: they only take away limits on size or loops
+(another limit catches those), and a length check for names whose two ends overlap.
+
+Next steps:
+1. PowerShell steps in `--fix` (`$env:NAME`), which are left alone now.
+2. GraphQL calls (47 jobs of the corpus stop there) and scripts that use `@octokit` themselves.
+3. WG002 on workflows that call each other twice over many levels takes exponential time (13 levels: 4 s).
+4. WG011: an artifact that a job in between changes and uploads again; `cache-mode: write` in a called workflow whose
+   caller runs for outsiders.
+
 ## 2026-12-29: which permissions a job needs
 
 Why: next step 2 of the entry below. WG002 is the finding people can act on least: finding out what a job needs is the work.

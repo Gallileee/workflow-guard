@@ -13,16 +13,12 @@ from __future__ import annotations
 
 import re
 import shlex
-from collections.abc import Callable, Iterator
 
-from yaml.nodes import Node, SequenceNode
-
-from .conditions import EVENT_NAME, UNKNOWN, evaluate, parse, text_value, truthy
-from .expressions import ExpressionError, find_expressions
+from .conditions import UNKNOWN
+from .expressions import find_expressions
+from .runs import Run, input_text
 from .scripts import action_name
-from .workflow import Step, Workflow, get, items, scalar
-
-Lookup = Callable[[tuple[str, ...]], object]
+from .workflow import Step, Workflow, get, scalar
 
 NO_RESTORE = ("none", "write-only")
 """``cache-mode:`` values with which no step can restore a cache."""
@@ -110,81 +106,7 @@ _GH_VALUES |= {"--discussion-category", "--notes-start-tag"}
 _REHEARSAL = re.compile(r"\s(?:--dry-run|--snapshot|--help)\b(?!=false)")
 
 
-# --- the runs a workflow can have ----------------------------------------------------------------
-
-
-def _lookup(event: str, ref: str | None) -> Lookup:
-    known: dict[tuple[str, ...], object] = {EVENT_NAME: event}
-    if ref is not None:
-        tag = ref.startswith("refs/tags/")
-        known[("github", "ref")] = ref
-        known[("github", "ref_type")] = "tag" if tag else "branch"
-        known[("github", "ref_name")] = ref.split("/", 2)[2]
-    return lambda path: known.get(path, UNKNOWN)
-
-
-_TAG = "refs/tags/v1.2.3"
-_BRANCHES = ("main", "master")
-
-
-def runs(wf: Workflow) -> Iterator[Lookup]:
-    """One example of each kind of run in which a release could happen: what the ``github``
-    context says in it. Pull requests are left out: what they build isn't released, and the
-    caches they save stay with the pull request."""
-    on = get(wf.root, "on")
-    for event in sorted(wf.triggers() - {"pull_request", "merge_group"}):
-        if event == "workflow_call":
-            yield lambda path: UNKNOWN  # the caller's event
-            continue
-        if event == "release":
-            yield _lookup(event, _TAG)
-            continue
-        branches = list(_BRANCHES)
-        if event == "push":
-            push = get(on, "push")
-            tags = any(get(push, key) is not None for key in ("tags", "tags-ignore"))
-            listed = get(push, "branches")
-            if tags or (listed is None and get(push, "branches-ignore") is None):
-                yield _lookup(event, _TAG)
-            if tags and listed is None and get(push, "branches-ignore") is None:
-                continue  # only tags
-            if isinstance(listed, SequenceNode):
-                named = [scalar(n) or "" for n in listed.value]
-                branches = [n for n in named if n and not re.search(r"[*?!\[+]", n)] or branches
-        for branch in branches:
-            yield _lookup(event, f"refs/heads/{branch}")
-
-
-def may_run(node: Node | None, lookup: Lookup) -> bool:
-    """The ``if:`` of a step or job isn't certainly false in this run."""
-    text = (scalar(get(node, "if")) or "").strip()
-    if text.startswith("${{") and text.endswith("}}") and text.count("${{") == 1:
-        text = text[3:-2]
-    if not text.strip():
-        return True
-    try:
-        return truthy(evaluate(parse(text), lookup)) is not False
-    except ExpressionError:
-        return True
-
-
-def _input(step: Step, name: str, lookup: Lookup) -> object:
-    """The text of an input in this run ("" when it's left out), or UNKNOWN."""
-    text = ""
-    for key, value in items(get(step.node, "with")):
-        if key.lower() == name:
-            text = scalar(value) or ""
-    parts, pos = [], 0
-    for expr in find_expressions(text):
-        try:
-            value = text_value(expr.inner, lookup)
-        except ExpressionError:
-            return UNKNOWN
-        if value is UNKNOWN:
-            return UNKNOWN
-        parts += [text[pos : expr.start], str(value)]
-        pos = expr.end
-    return ("".join(parts) + text[pos:]).strip()
+# --- helpers ------------------------------------------------------------------------------------
 
 
 def _without_expressions(text: str) -> str:
@@ -239,19 +161,12 @@ def _is_true(value: object) -> bool:
 # --- the two questions ---------------------------------------------------------------------------
 
 
-def restores(wf: Workflow, step: Step, lookup: Lookup) -> str:
+def restores(wf: Workflow, step: Step, run: Run) -> str:
     """The action through which ``step`` certainly restores a cache in this run (if it runs),
-    else "". A local composite action is asked for its own steps."""
+    else ""."""
     action = action_name(step.uses)
-    if (step.uses or "").startswith("./") and wf.project is not None:
-        callee = wf.project.local_action(wf, step.uses)
-        for inner in callee.steps() if callee is not None else ():
-            if not (inner.uses or "").startswith("./") and may_run(inner.node, lookup):
-                if found := restores(callee, inner, lookup):
-                    return found
-        return ""
     if action in _GRADLE:
-        disabled = _input(step, "cache-disabled", lookup)
+        disabled = input_text(step, "cache-disabled", run)
         return action if disabled == "" or str(disabled).lower() == "false" else ""
     if action == _DOCKER_BUILD:
         # Judged by the text: a scope like type=gha,scope=${{ ... }} doesn't change the answer.
@@ -268,9 +183,9 @@ def restores(wf: Workflow, step: Step, lookup: Lookup) -> str:
         return ""
     name, default = _CACHES[action]
     if not name:
-        lookup_only = _input(step, "lookup-only", lookup)
+        lookup_only = input_text(step, "lookup-only", run)
         return action if lookup_only == "" or str(lookup_only).lower() == "false" else ""
-    value = _input(step, name, lookup)
+    value = input_text(step, name, run)
     if value is UNKNOWN or str(value).lower() == "false":
         return ""
     if value == "":
@@ -283,28 +198,28 @@ def restores(wf: Workflow, step: Step, lookup: Lookup) -> str:
     return action
 
 
-def publishes(step: Step, lookup: Lookup) -> str:
+def publishes(step: Step, run: Run) -> str:
     """What ``step`` publishes with in this run (an action or a command), else ""."""
     action = action_name(step.uses)
     if action:
-        if any(_is_true(_input(step, key, lookup)) for key in ("dry-run", "dry_run")):
+        if any(_is_true(input_text(step, key, run)) for key in ("dry-run", "dry_run")):
             return ""
         if action in _PUBLISHERS:
             return action
         if action == _GORELEASER:
-            args = _input(step, "args", lookup)
+            args = input_text(step, "args", run)
             text = args if isinstance(args, str) else "release"
             return action if "release" in text.split() and not _REHEARSAL.search(" " + text) else ""
         if action == _DOCKER_BUILD:
-            push, outputs = _input(step, "push", lookup), _input(step, "outputs", lookup)
+            push, outputs = input_text(step, "push", run), input_text(step, "outputs", run)
             pushed = push is UNKNOWN or _is_true(push)
             return action if pushed or _PUSHED.search(str(outputs)) else ""
         if action == _DOCKER_BAKE:
-            push = _input(step, "push", lookup)
+            push = input_text(step, "push", run)
             overrides = _without_expressions(step.with_value("set") or "")
             return action if push is UNKNOWN or _is_true(push) or _PUSHED.search(overrides) else ""
         named = _PUBLISHER_INPUTS.get(action, ())
-        return action if any(_input(step, key, lookup) != "" for key in named) else ""
+        return action if any(input_text(step, key, run) != "" for key in named) else ""
     for line in _script_lines(step):
         found = _COMMANDS.search(line)
         while found:
@@ -315,22 +230,39 @@ def publishes(step: Step, lookup: Lookup) -> str:
     return ""
 
 
-def artifact(step: Step, action: str) -> tuple[str, str] | None:
-    """For a step that runs ``action`` (``actions/upload-artifact`` or ``download-artifact``):
-    the ``name`` and ``pattern`` it asks for, "" when left out."""
-    if action_name(step.uses) != action:
+def artifact(step: Step, way: str, run: Run) -> tuple[str, str] | None:
+    """For a step that runs ``actions/upload-artifact`` or ``download-artifact`` (``way``): the
+    ``name`` and ``pattern`` it asks for, "" when left out, as written when they aren't known."""
+    if action_name(step.uses) != f"actions/{way}-artifact":
         return None
-    return step.with_value("name") or "", step.with_value("pattern") or ""
+    name, pattern = (
+        text if isinstance(text := input_text(step, key, run), str) else step.with_value(key) or ""
+        for key in ("name", "pattern")
+    )
+    return name, pattern
 
 
 def same_artifact(uploaded: tuple[str, str], downloaded: tuple[str, str]) -> bool:
-    """Whether a download may get the upload. Names with ``${{ }}`` or patterns: maybe."""
-    up, (down, pattern) = uploaded[0] or "artifact", downloaded
-    if "${{" in up + down + pattern:
+    """Whether a download may get the upload: an expression may stand for any text."""
+    down, pattern = downloaded
+    if not down and not pattern:
         return True
-    if down:
-        return up == down
-    if pattern:
-        regex = re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".")
-        return bool(re.fullmatch(regex, up)) or bool(re.search(r"[\[{(!]", pattern))
-    return True
+    name = _ends(uploaded[0] or "artifact")
+    wanted = _ends(down) if down else _ends(pattern, "*?[]{}()!+@")
+    if len(name) == len(wanted) == 1:
+        return name == wanted
+    if len(name) == 1 or len(wanted) == 1:
+        (text,), (start, end) = sorted((name, wanted), key=len)
+        return len(text) >= len(start + end) and text.startswith(start) and text.endswith(end)
+    starts, ends = sorted((name[0], wanted[0]), key=len), sorted((name[1], wanted[1]), key=len)
+    return starts[1].startswith(starts[0]) and ends[1].endswith(ends[0])
+
+
+def _ends(text: str, wild: str = "") -> list[str]:
+    """The text before the first and after the last part that isn't fixed (an expression, or one
+    of the characters in ``wild``); the text alone when all of it is."""
+    for expr in reversed(list(find_expressions(text))):
+        text = text[: expr.start] + "\0" + text[expr.end :]
+    special = f"[{re.escape(wild)}\0]"
+    found = re.search(f"{special}(?:.*{special})?", text, re.DOTALL)
+    return [text[: found.start()], text[found.end() :]] if found else [text]

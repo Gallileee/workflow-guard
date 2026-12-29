@@ -300,3 +300,26 @@ class Workflow:
         end = text.find("]", start)
         ids = text[start + len(marker) : end if end != -1 else None]
         return rule_id in {part.strip() for part in ids.split(",")}
+
+
+def needs(job: Node | None) -> list[str]:
+    needs = get(job, "needs")
+    if isinstance(needs, ScalarNode):
+        return [needs.value]
+    if isinstance(needs, SequenceNode):
+        return [n.value for n in needs.value if isinstance(n, ScalarNode)]
+    return []
+
+
+def needed_jobs(wf: Workflow, job_id: str) -> list[str]:
+    """Every job ``job_id`` needs, directly or further up, nearest first."""
+    jobs = wf.job
+    found: list[str] = []
+    queue = needs(jobs.get(job_id))
+    while queue:
+        name = queue.pop(0)
+        if name in found or name == job_id or name not in jobs:
+            continue
+        found.append(name)
+        queue.extend(needs(jobs[name]))
+    return found

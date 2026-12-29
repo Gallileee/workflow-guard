@@ -7,7 +7,7 @@ import pytest
 
 from workflow_guard.calls import link_local_calls
 from workflow_guard.model import Severity
-from workflow_guard.rules import check
+from workflow_guard.rules import cache_poisoning, check
 from workflow_guard.workflow import Workflow
 
 SHA = "a" * 40
@@ -352,6 +352,27 @@ def test_other_artifacts_or_no_needs():
     assert wg011(TWO_JOBS.format(up="dist", needs="[]", down="name: dist")) == []
 
 
+@pytest.mark.parametrize(
+    ("up", "down", "expected"),
+    [
+        ("'dist-${{ matrix.os }}'", "pattern: dist-*", 1),
+        ("'${{ matrix.os }}'", "name: dist", 1),
+        ("'dist-${{ matrix.os }}-x64'", "name: dist-linux-x64", 1),
+        ("'dist-${{ matrix.os }}'", "name: 'dist-${{ matrix.system }}'", 1),
+        ("'d-${{ matrix.os }}'", "pattern: '{d-*,e-*}'", 1),
+        ("'${{ matrix.os }}'", "", 1),
+        ("dist-1", "pattern: 'dist-?'", 1),
+        ("'test-results-${{ matrix.os }}'", "pattern: dist-*", 0),
+        ("'test results for ${{ matrix.os }}'", "name: dist", 0),
+        ("'dist-${{ matrix.os }}-logs'", "pattern: 'dist-*-zip'", 0),
+        ("'dist-${{ matrix.os }}-logs'", "name: dist-linux", 0),
+        ("'logs-${{ matrix.os }}'", "name: 'dist-${{ matrix.os }}'", 0),
+    ],
+)
+def test_names_that_are_only_partly_known(up, down, expected):
+    assert len(wg011(TWO_JOBS.format(up=up, needs="build", down=down))) == expected
+
+
 def test_a_local_action_that_restores_a_cache(tmp_path):
     action = tmp_path / ".github" / "actions" / "setup" / "action.yml"
     flow = tmp_path / ".github" / "workflows" / "ci.yml"
@@ -454,3 +475,323 @@ def test_one_finding_for_the_workflows_cache_mode():
 )
 def test_nothing_opened(on, extra):
     assert wg011(job(TESTS, on=on, extra=extra)) == []
+
+
+# --- releases split over local actions and called workflows ---------------------------------------
+
+
+def write(root, files: dict[str, str]) -> dict[str, Workflow]:
+    """Write files under ``.github``: ``act_x`` is an action, ``wf_x`` a workflow."""
+    loaded = {}
+    for name, text in files.items():
+        kind, _, short = name.partition("_")
+        rel = f"actions/{short}/action.yml" if kind == "act" else f"workflows/{short}.yml"
+        path = root / ".github" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text))
+        loaded[name] = Workflow.load(path, str(path))
+    link_local_calls(list(loaded.values()))
+    return loaded
+
+
+def project(root, **files: str) -> dict[str, list[tuple[int, str]]]:
+    """Each file's WG011 findings as (line, message)."""
+    return {
+        name: [(f.line, f.message) for f in check(wf) if f.rule_id == "WG011"]
+        for name, wf in write(root, files).items()
+    }
+
+
+def composite(*steps: str, inputs: str = "") -> str:
+    body = "\n".join(f"    {line}" for s in steps for line in s.splitlines())
+    return f"{inputs}runs:\n  using: composite\n  steps:\n{body}\n"
+
+
+def use(name: str, *inputs: str, cond: str = "") -> str:
+    return step(f"./.github/actions/{name}", *inputs, cond=cond)
+
+
+UPLOAD = step("actions/upload-artifact@v4", "name: dist")
+DOWNLOAD = step("actions/download-artifact@v4", "name: dist")
+
+
+def test_a_local_action_that_publishes(tmp_path):
+    found = project(tmp_path, act_ship=composite(PUBLISH), wf_ci=job(CACHE, use("ship")))
+    ((line, message),) = found["wf_ci"]
+    assert line == 7
+    assert "this job then publishes with 'npm publish' (in ./.github/actions/ship)" in message
+    assert found["act_ship"] == []
+
+
+def test_one_local_action_that_does_both(tmp_path):
+    found = project(tmp_path, act_ship=composite(CACHE, PUBLISH), wf_ci=job(TESTS, use("ship")))
+    assert [line for line, _ in found["wf_ci"]] == [8]
+
+
+def test_a_local_action_that_publishes_before_it_restores(tmp_path):
+    found = project(tmp_path, act_ship=composite(PUBLISH, CACHE), wf_ci=job(use("ship")))
+    assert found["wf_ci"] == []
+
+
+def test_local_actions_in_local_actions(tmp_path):
+    found = project(
+        tmp_path,
+        act_inner=composite(CACHE),
+        act_outer=composite(use("inner")),
+        act_ship=composite(PUBLISH),
+        act_release=composite(use("ship")),
+        wf_ci=job(use("outer"), use("release")),
+    )
+    assert [line for line, _ in found["wf_ci"]] == [7]
+
+
+SETUP = composite(
+    step("actions/setup-node@v6", "cache: ${{ inputs.Cache }}"),
+    inputs="inputs:\n  cache:\n    default: {default}\n",
+)
+
+
+@pytest.mark.parametrize(
+    ("default", "passed", "expected"),
+    [
+        ("npm", [], 1),
+        ("npm", ["cache: ''"], 0),
+        ("npm", ["CACHE: ''"], 0),
+        ("''", [], 0),
+        ("''", ["cache: pnpm"], 1),
+        ("''", ["cache: ${{ github.event_name == 'push' && 'npm' || '' }}"], 1),
+        ("npm", ["cache: ${{ matrix.cache }}"], 0),
+        ("npm", ["other: ''"], 1),
+    ],
+)
+def test_the_inputs_of_a_local_action_decide(tmp_path, default, passed, expected):
+    files = {"act_setup": SETUP.replace("{default}", default), "wf_ci": job(use("setup", *passed), PUBLISH)}
+    assert len(project(tmp_path, **files)["wf_ci"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("cond", "passed", "expected"),
+    [
+        ("inputs.publish == 'true'", ["publish: true"], 1),
+        ("inputs.publish == 'true'", [], 0),
+        ("inputs.publish", ["publish: false"], 1),  # the text 'false' is true
+        ("inputs.publish == 'true'", ["publish: '${{ matrix.publish }}'"], 1),
+        ("inputs.undeclared == 'true'", ["publish: true"], 0),
+    ],
+)
+def test_an_input_that_turns_the_publish_on(tmp_path, cond, passed, expected):
+    ship = composite(f"{PUBLISH}\n  if: {cond}", inputs="inputs:\n  publish:\n    default: 'false'\n")
+    found = project(tmp_path, act_ship=ship, wf_ci=job(CACHE, use("ship", *passed)))
+    assert len(found["wf_ci"]) == expected
+
+
+def test_a_local_action_that_does_not_run_in_a_release(tmp_path):
+    ship = use("ship", cond="github.event_name == 'pull_request'")
+    assert project(tmp_path, act_ship=composite(PUBLISH), wf_ci=job(CACHE, ship))["wf_ci"] == []
+
+
+def test_artifacts_passed_on_by_local_actions(tmp_path):
+    named = "inputs:\n  name:\n    required: true\n"
+    flow = """\
+        on: push
+        jobs:
+          build:
+            steps:
+              - uses: actions/cache@v4
+              - uses: ./.github/actions/up
+                with: {name: NAME}
+          release:
+            needs: build
+            steps:
+              - uses: ./.github/actions/down
+              - run: npm publish
+        """
+    files = {
+        "act_up": composite(step("actions/upload-artifact@v4", "name: ${{ inputs.name }}"), inputs=named),
+        "act_down": composite(DOWNLOAD),
+    }
+    assert [n for n, _ in project(tmp_path, **files, wf_ci=flow.replace("NAME", "dist"))["wf_ci"]] == [5]
+    assert project(tmp_path, **files, wf_ci=flow.replace("NAME", "coverage"))["wf_ci"] == []
+
+
+# A called workflow that builds with a cache, one that publishes what was built.
+BUILD = job(CACHE, UPLOAD, on="workflow_call")
+RELEASE = job(DOWNLOAD, PUBLISH, on="workflow_call")
+
+
+def calls(build: str, release: str, on: str = "push", top: str = "") -> str:
+    return f"on: {on}\n{top}\njobs:\n  build:\n{build}  release:\n    needs: build\n{release}"
+
+
+def call(name: str, extra: str = "") -> str:
+    return f"    uses: ./.github/workflows/{name}.yml\n" + (f"    {extra}\n" if extra else "")
+
+
+def own(*steps: str) -> str:
+    return "    steps:\n" + "".join(f"      {line}\n" for s in steps for line in s.splitlines())
+
+
+def test_a_called_workflow_publishes_the_artifacts(tmp_path):
+    found = project(tmp_path, wf_release=RELEASE, wf_ci=calls(own(CACHE, UPLOAD), call("release")))
+    ((line, message),) = found["wf_ci"]
+    assert line == 6
+    assert "job 'release / a' publishes this job's artifacts with 'npm publish'" in message
+    assert found["wf_release"] == []
+
+
+def test_a_called_workflow_builds_with_a_cache(tmp_path):
+    found = project(tmp_path, wf_build=BUILD, wf_ci=calls(call("build"), own(DOWNLOAD, PUBLISH)))
+    ((line, message),) = found["wf_ci"]
+    assert line == 5
+    assert "actions/cache (in ./.github/workflows/build.yml) restores a cache" in message
+    assert "job 'release' publishes this job's artifacts" in message
+    assert found["wf_build"] == []
+
+
+def test_one_called_workflow_builds_and_another_publishes(tmp_path):
+    files = {"wf_build": BUILD, "wf_release": RELEASE, "wf_ci": calls(call("build"), call("release"))}
+    found = project(tmp_path, **files)
+    assert [(name, line) for name, hits in found.items() for line, _ in hits] == [("wf_ci", 5)]
+
+
+def test_a_called_workflow_that_calls_another(tmp_path):
+    outer = f"on: workflow_call\njobs:\n  inner:\n{call('build')}"
+    found = project(
+        tmp_path, wf_build=BUILD, wf_outer=outer, wf_ci=calls(call("outer"), own(DOWNLOAD, PUBLISH))
+    )
+    assert [(name, line) for name, hits in found.items() for line, _ in hits] == [("wf_ci", 5)]
+
+
+def test_both_halves_in_a_called_workflow_are_reported_there_only(tmp_path):
+    both = f"on: workflow_call\njobs:\n  release:\n{call('one')}"
+    found = project(
+        tmp_path,
+        wf_one=job(CACHE, PUBLISH, on="workflow_call"),
+        wf_both=both,
+        wf_ci=calls(own(TESTS), call("both")),
+    )
+    assert [(name, line) for name, hits in found.items() for line, _ in hits] == [("wf_one", 7)]
+
+
+def test_without_needs_the_artifacts_are_not_there_yet(tmp_path):
+    text = calls(call("build"), own(DOWNLOAD, PUBLISH)).replace("    needs: build\n", "")
+    assert project(tmp_path, wf_build=BUILD, wf_ci=text)["wf_ci"] == []
+
+
+@pytest.mark.parametrize("extra", ["cache-mode: none", "if: github.event_name == 'pull_request'"])
+def test_a_calling_job_that_restores_nothing(tmp_path, extra):
+    text = calls(call("build", extra), own(DOWNLOAD, PUBLISH))
+    assert project(tmp_path, wf_build=BUILD, wf_ci=text)["wf_ci"] == []
+
+
+def test_the_calling_workflows_cache_mode_holds_for_the_called_one(tmp_path):
+    text = calls(call("build"), own(DOWNLOAD, PUBLISH), top="cache-mode: none")
+    assert project(tmp_path, wf_build=BUILD, wf_ci=text)["wf_ci"] == []
+
+
+CALLED = """\
+on:
+  workflow_call:
+    inputs:
+      cache: {type: TYPE, default: DEFAULT}
+jobs:
+  a:
+    steps:
+      - uses: actions/setup-go@v6
+        with: {cache: "${{ inputs.cache }}"}
+      - run: npm publish
+"""
+
+
+@pytest.mark.parametrize(
+    ("kind", "default", "passed", "expected"),
+    [
+        ("boolean", "false", "with: {cache: true}", 1),
+        ("boolean", "true", "with: {cache: false}", 0),
+        ("boolean", "true", "", 1),
+        ("boolean", "false", "", 0),
+        ("boolean", "false", "with: {cache: '${{ github.event_name == ''push'' }}'}", 1),
+        ("string", "'false'", "with: {cache: 'true'}", 1),
+        ("string", "'true'", "with: {cache: '${{ matrix.x }}'}", 0),
+    ],
+)
+def test_the_inputs_a_checked_caller_passes(tmp_path, kind, default, passed, expected):
+    callee = CALLED.replace("TYPE", kind).replace("DEFAULT", default)
+    found = project(tmp_path, wf_called=callee, wf_ci=f"on: push\njobs:\n  x:\n{call('called', passed)}")
+    assert [line for line, _ in found["wf_called"]] == [8] * expected
+    assert found["wf_ci"] == []
+
+
+def test_a_boolean_input_in_an_if(tmp_path):
+    callee = CALLED.replace("TYPE", "boolean").replace("DEFAULT", "true")
+    callee = callee.replace("- run: npm publish", "- {if: '!inputs.cache', run: npm publish}")
+    text = f"on: push\njobs:\n  x:\n{call('called', 'with: {cache: true}')}"
+    assert project(tmp_path, wf_called=callee, wf_ci=text)["wf_called"] == []
+
+
+def test_a_caller_of_pull_requests_releases_nothing(tmp_path):
+    callee = CALLED.replace("TYPE", "boolean").replace("DEFAULT", "true")
+    text = f"on: pull_request\njobs:\n  x:\n{call('called')}"
+    assert project(tmp_path, wf_called=callee, wf_ci=text)["wf_called"] == []
+
+
+def test_loops_and_calls_that_multiply_end(tmp_path):
+    files = {f"act_a{i}": composite(use(f"a{i + 1}"), use(f"a{i + 1}")) for i in range(20)}
+    twice = "on: workflow_call\njobs:\n  x:\n{0}  y:\n    needs: x\n{0}"
+    files |= {f"wf_w{i}": twice.format(call(f"w{i + 1}")) for i in range(20)}
+    files["wf_w20"] = f"on: workflow_call\njobs:\n  x:\n{call('w0')}"  # and round again
+    files["wf_ci"] = calls(call("w0") + "  own:\n" + own(CACHE, use("a0"), PUBLISH), call("w0"))
+    loaded = write(tmp_path, files)
+    start = time.perf_counter()
+    found = {name: list(cache_poisoning(wf)) for name, wf in loaded.items()}
+    assert time.perf_counter() - start < 5
+    assert [name for name, hits in found.items() for _ in hits] == ["wf_ci"]
+
+
+def test_a_caller_whose_own_caller_is_not_known(tmp_path):
+    callee = CALLED.replace("TYPE", "boolean").replace("DEFAULT", "false")
+    text = f"on: workflow_call\njobs:\n  x:\n{call('called', 'with: {cache: true}')}"
+    assert [line for line, _ in project(tmp_path, wf_called=callee, wf_ci=text)["wf_called"]] == [8]
+
+
+def test_a_calling_job_that_never_runs_passes_nothing(tmp_path):
+    callee = CALLED.replace("TYPE", "boolean").replace("DEFAULT", "false")
+    extra = "with: {cache: true}\n    if: github.event_name == 'pull_request'"
+    text = f"on: push\njobs:\n  x:\n{call('called', extra)}"
+    assert project(tmp_path, wf_called=callee, wf_ci=text)["wf_called"] == []
+
+
+def test_an_action_does_not_see_the_inputs_of_its_caller(tmp_path):
+    setup = composite(f"{CACHE}\n  if: inputs.publish == 'true'")
+    inner = composite(use("setup"), PUBLISH, inputs="inputs:\n  publish:\n    default: 'true'\n")
+    assert project(tmp_path, act_setup=setup, act_ship=inner, wf_ci=job(use("ship")))["wf_ci"] == []
+
+
+def test_an_input_the_action_does_not_declare_is_not_known(tmp_path):
+    ship = composite(f"{PUBLISH}\n  if: inputs.publish == 'true'")
+    found = project(tmp_path, act_ship=ship, wf_ci=job(CACHE, use("ship", "publish: false")))
+    assert len(found["wf_ci"]) == 1
+
+
+def test_an_actions_inputs_are_text_whatever_type_it_names(tmp_path):
+    inputs = "inputs:\n  publish:\n    type: boolean\n    default: false\n"
+    ship = composite(f"{PUBLISH}\n  if: inputs.publish", inputs=inputs)
+    assert len(project(tmp_path, act_ship=ship, wf_ci=job(CACHE, use("ship")))["wf_ci"]) == 1
+
+
+def test_a_boolean_input_without_a_default_is_false(tmp_path):
+    callee = CALLED.replace("TYPE, default: DEFAULT", "boolean")
+    callee = callee.replace("${{ inputs.cache }}", "${{ !inputs.cache }}")
+    found = project(tmp_path, wf_called=callee, wf_ci=f"on: push\njobs:\n  x:\n{call('called')}")
+    assert [line for line, _ in found["wf_called"]] == [8]
+
+
+def test_a_cache_after_the_upload_is_fine(tmp_path):
+    build = job(UPLOAD, CACHE, on="workflow_call")
+    text = calls(call("build"), own(DOWNLOAD, PUBLISH))
+    assert project(tmp_path, wf_build=build, wf_ci=text)["wf_ci"] == []
+
+
+def test_the_fixed_ends_of_a_name_do_not_overlap():
+    text = TWO_JOBS.format(up="'dist-${{ matrix.os }}-dist-x'", needs="build", down="name: dist-x")
+    assert wg011(text) == []

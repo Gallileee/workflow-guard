@@ -4,6 +4,28 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
+## v0.53.0 — Releases split over files
+
+WG011 (a release built from the Actions cache) looked at the jobs of one file. Many releases aren't in one file: a local
+action sets up the tools, `build.yml` builds, `release.yml` publishes. Now WG011 follows them:
+
+```
+release.yml:14:11: WG011 [low] actions/setup-node (in ./.github/workflows/build.yml) restores a cache and job 'release'
+publishes this job's artifacts with 'softprops/action-gh-release': ...
+```
+
+- **Local actions** are read in place of the step that uses them, nested ones too: a cache, a publish, an upload or a
+  download in there counts.
+- **Called workflows** are read in place of the job that calls them. The finding is in the file that puts the two halves
+  together; when both are in the called workflow, it is there only.
+- **Inputs decide.** `cache: ${{ inputs.cache }}` and `if: inputs.publish` have the value the caller passes, or the
+  default. An action that is told `cache: "false"` is no longer reported.
+- **`cache-mode: none`** on a calling job or workflow holds for the workflow it calls.
+- **Artifact names with an expression** are compared by the text around it: `test-results-${{ matrix.os }}` is no longer
+  taken for something `pattern: dist-*` could download.
+
+A baseline may need `--write-baseline` again: there are new findings, and a few old ones name another action or are gone.
+
 ## v0.52.0 — Which `permissions:` a job needs
 
 WG002 used to say that `permissions:` is missing and to suggest `contents: read`, which breaks a job that comments on an
