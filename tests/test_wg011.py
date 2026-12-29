@@ -630,14 +630,19 @@ def test_one_called_workflow_builds_and_another_publishes(tmp_path):
 
 def test_a_called_workflow_that_calls_another(tmp_path):
     outer = f"on: workflow_call\njobs:\n  inner:\n{call('build')}"
-    found = project(tmp_path, wf_build=BUILD, wf_outer=outer, wf_ci=calls(call("outer"), own(DOWNLOAD, PUBLISH)))
+    found = project(
+        tmp_path, wf_build=BUILD, wf_outer=outer, wf_ci=calls(call("outer"), own(DOWNLOAD, PUBLISH))
+    )
     assert [(name, line) for name, hits in found.items() for line, _ in hits] == [("wf_ci", 5)]
 
 
 def test_both_halves_in_a_called_workflow_are_reported_there_only(tmp_path):
     both = f"on: workflow_call\njobs:\n  release:\n{call('one')}"
     found = project(
-        tmp_path, wf_one=job(CACHE, PUBLISH, on="workflow_call"), wf_both=both, wf_ci=calls(own(TESTS), call("both"))
+        tmp_path,
+        wf_one=job(CACHE, PUBLISH, on="workflow_call"),
+        wf_both=both,
+        wf_ci=calls(own(TESTS), call("both")),
     )
     assert [(name, line) for name, hits in found.items() for line, _ in hits] == [("wf_one", 7)]
 

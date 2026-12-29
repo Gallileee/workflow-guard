@@ -10,9 +10,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from yaml.nodes import Node
+from yaml.nodes import MappingNode, Node
 
-from .workflow import ACTION_FILES, Workflow, file_key, repo_root
+from .workflow import ACTION_FILES, Workflow, file_key, get, repo_root, scalar
 
 __all__ = ["Project", "call_site", "file_key", "repo_root"]
 
@@ -26,6 +26,7 @@ class Project:
     def __init__(self, workflows: Sequence[Workflow]) -> None:
         self.files = {wf.key: wf for wf in workflows}
         self._keys: dict[Path, str] = {}  # of the files ``uses:`` values name, each looked up once
+        self._callers: dict[str, list[tuple[Workflow, MappingNode]]] | None = None
 
     def _file(self, path: Path) -> Workflow | None:
         if path not in self._keys:
@@ -38,6 +39,16 @@ class Project:
             return None
         callee = self._file(root / uses[2:])
         return callee if callee is not None and not callee.is_action else None
+
+    def callers(self, callee: Workflow) -> list[tuple[Workflow, MappingNode]]:
+        """The jobs of checked workflows that call this one."""
+        if self._callers is None:
+            self._callers = {}
+            for wf in self.files.values():
+                for _, job in wf.jobs():
+                    if (called := self.reusable_workflow(wf, scalar(get(job, "uses")))) is not None:
+                        self._callers.setdefault(called.key, []).append((wf, job))
+        return self._callers.get(callee.key, [])
 
     def local_action(self, caller: Workflow, uses: str | None) -> Workflow | None:
         """The checked action a step's ``uses: ./dir`` runs, if any."""

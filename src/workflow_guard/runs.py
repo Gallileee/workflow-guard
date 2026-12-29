@@ -21,7 +21,7 @@ from functools import cached_property
 
 from yaml.nodes import MappingNode, Node, SequenceNode
 
-from .conditions import EVENT_NAME, OWNERS_LIST, STRANGER, UNKNOWN, evaluate, parse, text_value, truthy
+from .conditions import EVENT_NAME, UNKNOWN, evaluate, parse, text_value, truthy
 from .expressions import ExpressionError, find_expressions
 from .workflow import Step, Workflow, get, items, needed_jobs, scalar
 
@@ -33,6 +33,8 @@ _MAX_JOBS = 500
 """Jobs of called workflows written out in one run."""
 _MAX_RUNS = 50
 """Runs of a called workflow, over all its callers."""
+_MAX_CALLERS = 200
+"""Calls looked at to find them, callers of callers included."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -76,7 +78,7 @@ def runs(wf: Workflow) -> Iterator[Run]:
 
     A called workflow has a run whose caller isn't known, then those its checked callers start."""
     seen = set()
-    for run in _runs(wf, ()):
+    for run in _runs(wf, (), [_MAX_CALLERS]):
         if run.key not in seen:
             seen.add(run.key)
             yield run
@@ -84,14 +86,17 @@ def runs(wf: Workflow) -> Iterator[Run]:
                 return
 
 
-def _runs(wf: Workflow, inside: tuple[str, ...]) -> Iterator[Run]:
+def _runs(wf: Workflow, inside: tuple[str, ...], left: list[int]) -> Iterator[Run]:
     on = get(wf.root, "on")
     for event in sorted(wf.triggers() - {"pull_request", "merge_group"}):
         if event == "workflow_call":
             yield Run()
             if wf.project is not None and wf.key not in inside and len(inside) < _MAX_LEVELS:
                 for caller, job in wf.project.callers(wf):
-                    for run in _runs(caller, (*inside, wf.key)):
+                    left[0] -= 1
+                    if left[0] < 0:
+                        break
+                    for run in _runs(caller, (*inside, wf.key), left):
                         if run.known and may_run(job, run):
                             yield called(wf, job, run)
             continue
@@ -173,7 +178,7 @@ def called(callee: Workflow, call: Node, run: Run) -> Run:
 
 def _typed(text: object, kind: str) -> object:
     """An action's inputs are always text; a workflow's have the type they are declared with."""
-    if not isinstance(text, str) or text in (STRANGER, OWNERS_LIST):
+    if not isinstance(text, str):
         return UNKNOWN
     if kind == "boolean":
         return {"true": True, "false": False, "": False}.get(text.lower(), UNKNOWN)
@@ -221,10 +226,16 @@ class RunStep:
 def jobs_of(wf: Workflow, run: Run) -> list[RunJob]:
     """The jobs that may run, each called workflow's in place of the job that calls it."""
     found: list[RunJob] = []
+    left = _MAX_JOBS
 
     def add(wf: Workflow, run: Run, outer: RunJob | None, inside: tuple[str, ...]) -> None:
+        nonlocal left
         for job_id, node in wf.jobs():
-            if (outer is not None and len(found) >= _MAX_JOBS) or not may_run(node, run):
+            if outer is not None:
+                left -= 1
+                if left < 0:
+                    return
+            if not may_run(node, run):
                 continue
             above = outer.path if outer else ()
             mode = scalar(get(node, "cache-mode") or get(wf.root, "cache-mode"))
