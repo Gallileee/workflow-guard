@@ -41,6 +41,14 @@ class Finding:
     """What the finding covers that the message doesn't name (the job's secrets, say). A baseline
     compares it too, so that a finding that grew is new."""
 
+    advice: str = field(default="", compare=False)
+    """What to do here, after the message. Apart from it, because it changes with the steps of a job, and
+    a baseline and code scanning know a finding by its message."""
+
+    @property
+    def text(self) -> str:
+        return f"{self.message}. {self.advice}" if self.advice else self.message
+
     def to_dict(self) -> dict[str, object]:
         return {
             "path": clean(self.path),
@@ -48,5 +56,5 @@ class Finding:
             "column": self.column,
             "rule": self.rule_id,
             "severity": str(self.severity),
-            "message": self.message,
+            "message": self.text,
         }

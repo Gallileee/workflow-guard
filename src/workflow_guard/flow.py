@@ -141,7 +141,11 @@ class Command:
     stdin: bool = False
     """Reads a heredoc, ``<<<`` or a file."""
     heredoc: str = ""
+    body: str = ""
+    """What a heredoc says, also one in which nothing is replaced."""
     piped_to: Command | None = None
+    pattern: bool = False
+    """The ``a|b)`` of a ``case``, which isn't a command either."""
 
     def first(self) -> int:
         """The index in ``words`` of the command's name (or past the end)."""

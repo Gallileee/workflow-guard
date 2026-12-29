@@ -54,7 +54,8 @@ def test_default_directory_text_output_and_exit_code(repo, monkeypatch):
     assert lines[0] == (
         ".github/workflows/ci.yml:2:1: WG002 [medium] no 'permissions:' at the top or in job(s)"
         " test; the GITHUB_TOKEN gets the repository default, which may allow writes."
-        " Add e.g. 'permissions: contents: read'"
+        " Add e.g. 'permissions: contents: read'."
+        " From their steps: 'test' needs contents: read"
     )
     assert [line.split(": ")[1].split(" ")[0] for line in lines] == ["WG002", "WG001", "WG006", "WG004"]
     assert "4 finding(s) in 2 file(s)" in err

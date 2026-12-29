@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workflow-guard"
-version = "0.51.0"
+version = "0.52.0"
 description = "Find common security mistakes in GitHub Actions workflows"
 readme = "README.md"
 license = "MIT"
@@ -29,3 +29,8 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/workflow_guard/api.py" = ["E501"]  # a generated table
+"tests/test_permissions.py" = ["E501"]  # tables of steps
+"tests/test_grant.py" = ["E501"]

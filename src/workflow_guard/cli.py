@@ -25,8 +25,9 @@ from .config import Config, ConfigError, find_config, load_config
 from .console import Console, clean, one_line
 from .explain import explain, rule_id, rule_list
 from .fix import GitHubResolver, Resolver, fallback_gap, pin_actions
+from .grant import grant
 from .model import Finding, Severity
-from .repair import repair
+from .repair import Repair, repair
 from .rules import RULE_IDS, check
 from .sarif import to_sarif
 from .scripts import merge_script_inputs, parse_script_input
@@ -254,18 +255,52 @@ def _fix(
             continue
         old[path], new[path] = text, fixed
     _link(args, list(parsed.values()))
+    if not {"WG002", "WG003"} <= args.ignore:
+        while _grant(args, parsed, new, err, failed):  # a caller may be understood once its workflow is
+            _link(args, list(parsed.values()))
     for path, wf in parsed.items():
         try:
             repaired = repair(new[path], wf, args.ignore)
         except Exception as e:
             failed(wf.path, _crash(e))
             continue
-        for note in repaired.fixed:
-            print(f"{wf.path}:{note.line}: {note.rule_id} fixed: {note.text}", file=err)
-        for note in repaired.kept:
-            print(f"{wf.path}:{note.line}: {note.rule_id} not fixed: {note.text}", file=err)
+        _tell(repaired, wf.path, err)
         new[path] = repaired.text
     return {path: text for path, text in new.items() if text != old[path]}
+
+
+def _grant(
+    args: argparse.Namespace,
+    parsed: dict[Path, Workflow],
+    new: dict[Path, str],
+    err: TextIO,
+    failed: Callable[[str, str], None],
+) -> bool:
+    """One round of WG002 and WG003 over the files; whether it changed one."""
+    changed, kept = False, []
+    for path, wf in list(parsed.items()):
+        try:
+            granted = grant(new[path], wf, args.ignore)
+            kept.append((Repair("", kept=granted.kept), wf.path))
+            if granted.text == new[path]:
+                continue
+            _tell(Repair("", fixed=granted.fixed), wf.path, err)
+            new[path], changed = granted.text, True
+            parsed[path] = Workflow.parse(granted.text, wf.path, exact_marks=True)
+        except Exception as e:
+            del parsed[path]
+            failed(wf.path, _crash(e))
+    if not changed:
+        for repaired, name in kept:
+            _tell(repaired, name, err)
+    return changed
+
+
+def _tell(repaired: Repair, path: str, err: TextIO) -> None:
+    for note in repaired.fixed:
+        print(f"{path}:{note.line}: {note.rule_id} fixed: {note.text}", file=err)
+    for note in repaired.kept:
+        print(f"{path}:{note.line}: {note.rule_id} not fixed: {note.text}", file=err)
 
 
 def _diff(files: dict[Path, str], out: TextIO, terminal: bool) -> None:
@@ -459,7 +494,7 @@ def _report(
     accepted: int | None = None,
 ) -> None:
     """``accepted``: how many findings the baseline hides, None without one."""
-    findings = [replace(x, message=clean(x.message)) for x in findings]
+    findings = [replace(x, message=clean(x.message), advice=clean(x.advice)) for x in findings]
     errors = [(path, clean(why)) for path, why in errors]
     if args.format == "json":
         data: dict[str, object] = {"files": file_count, "findings": [x.to_dict() for x in findings]}
@@ -472,8 +507,7 @@ def _report(
         report = to_annotations(findings, errors)
     else:
         report = "\n".join(
-            one_line(f"{x.path}:{x.line}:{x.column}: {x.rule_id} [{x.severity}] {x.message}")
-            for x in findings
+            one_line(f"{x.path}:{x.line}:{x.column}: {x.rule_id} [{x.severity}] {x.text}") for x in findings
         )
     if args.output is not None:
         # Written here rather than through shell redirection: PowerShell's ">" writes UTF-16,

@@ -81,7 +81,7 @@ def _result(finding: Finding, rule_index: int, fingerprint: str) -> dict[str, ob
         "ruleId": finding.rule_id,
         "ruleIndex": rule_index,
         "level": LEVELS[finding.severity],
-        "message": {"text": finding.message},
+        "message": {"text": finding.text},
         "locations": [
             {
                 "physicalLocation": {

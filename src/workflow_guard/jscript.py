@@ -235,7 +235,26 @@ _NUMBER = re.compile(r"0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d*)?(?:[eE][+-]?\d+)?|\.
 _WORD = re.compile(r"[\w$]+")
 
 
-def _tokens(text: str, values: Mapping[int, object]) -> list[_Token]:
+Lexeme = tuple[str, object]
+
+
+def lex(text: str, values: Mapping[int, object]) -> list[Lexeme]:
+    """The kinds and values of a script's tokens, for a reader that doesn't run it. A template is a list
+    of its texts and, for each ``${...}``, the tokens inside.
+    ``values``: as for ``run``. Raises ``Unsupported``."""
+
+    def template(text: str, i: int, values: Mapping[int, object]) -> tuple[list[object], int]:
+        parts, end = _template_parts(text, i, values)
+        return [lex(p[0], values) if isinstance(p, tuple) else p for p in parts], end
+
+    return [(token.kind, token.value) for token in _tokens(text, values, template)]
+
+
+def _tokens(
+    text: str,
+    values: Mapping[int, object],
+    template: Callable[[str, int, Mapping[int, object]], tuple[list[object], int]] | None = None,
+) -> list[_Token]:
     """The tokens; each knows whether a line break came before it (for ``return``)."""
     count = 0
     tokens: list[_Token] = []
@@ -268,7 +287,7 @@ def _tokens(text: str, values: Mapping[int, object]) -> list[_Token]:
             value, i = _string(text, i, values)
             tokens.append(_Token("str", value))
         elif c == "`":
-            parts, i = _template(text, i, values)
+            parts, i = (template or _template)(text, i, values)
             tokens.append(_Token("tmpl", parts))
         elif c.isdigit() or (c == "." and i + 1 < len(text) and text[i + 1].isdigit()):
             m = _NUMBER.match(text, i)
@@ -373,6 +392,14 @@ def _join(parts: list[object]) -> object:
 
 
 def _template(text: str, i: int, values: Mapping[int, object]) -> tuple[list[object], int]:
+    """A template string as a list of strings and expressions."""
+    parts, end = _template_parts(text, i, values)
+    return [
+        _Parser(_tokens(p[0], values)).expression_only() if isinstance(p, tuple) else p for p in parts
+    ], end
+
+
+def _template_parts(text: str, i: int, values: Mapping[int, object]) -> tuple[list[object], int]:
     """A template string as a list of strings and expression sources (in tuples)."""
     i += 1
     parts: list[object] = []
@@ -405,9 +432,7 @@ def _template(text: str, i: int, values: Mapping[int, object]) -> tuple[list[obj
     if i >= len(text):
         raise Unsupported("unclosed template")
     parts.append(_join(current))
-    return [
-        _Parser(_tokens(p[0], values)).expression_only() if isinstance(p, tuple) else p for p in parts
-    ], i + 1
+    return parts, i + 1
 
 
 # --- the tree ----------------------------------------------------------------------------------------

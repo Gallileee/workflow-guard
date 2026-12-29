@@ -92,13 +92,13 @@ def repair(text: str, wf: Workflow, ignore: frozenset[str] = frozenset()) -> Rep
         else:
             why = "the edited file would not read as intended"
             result.kept += [Note(n.line, n.rule_id, why) for n in change.notes]
-    result.text = _apply(text, [e for c in good for e in c.edits])
+    result.text = apply_edits(text, [e for c in good for e in c.edits])
     result.fixed.sort(key=lambda n: (n.line, n.rule_id))
     result.kept.sort(key=lambda n: (n.line, n.rule_id))
     return result
 
 
-def _apply(text: str, edits: list[Edit]) -> str:
+def apply_edits(text: str, edits: list[Edit]) -> str:
     for start, end, new in sorted(set(edits), reverse=True):
         text = text[:start] + new + text[end:]
     return text
@@ -107,56 +107,62 @@ def _apply(text: str, edits: list[Edit]) -> str:
 # --- checking the result ----------------------------------------------------------------------------
 
 
-def _plain(node: Node, seen: dict[int, list]) -> list:
+def nested(node: Node, seen: dict[int, list]) -> list:
     """A node as nested lists that can be compared and changed; an alias stays the same list."""
     if id(node) not in seen:
         seen[id(node)] = plain = [node.tag]
         if isinstance(node, MappingNode):
-            plain += [[_plain(k, seen), _plain(v, seen)] for k, v in node.value]
+            plain += [[nested(k, seen), nested(v, seen)] for k, v in node.value]
         elif isinstance(node, SequenceNode):
-            plain += [_plain(item, seen) for item in node.value]
+            plain += [nested(item, seen) for item in node.value]
         else:
             plain.append(node.value)
     return seen[id(node)]
 
 
-def _text(value: str) -> list:
+def yaml_text(value: str) -> list:
     return ["tag:yaml.org,2002:str", value]
 
 
 def _as_planned(text: str, wf: Workflow, changes: list[_Change]) -> bool:
     """Does the edited text read as the old one with these changes, and nothing else?"""
     try:
-        new = Workflow.parse(_apply(text, [e for c in changes for e in c.edits]), wf.path, exact_marks=True)
+        new = Workflow.parse(
+            apply_edits(text, [e for c in changes for e in c.edits]), wf.path, exact_marks=True
+        )
     except WorkflowError:
         return False
     seen: dict[int, list] = {}
-    want = _plain(wf.root, seen)
+    want = nested(wf.root, seen)
     for change in changes:
         node = change.step.node
         key, added = "with", {"persist-credentials": ["tag:yaml.org,2002:bool", "false"]}
         if change.script is not None:
             seen[id(change.script)][1:] = [change.new_script]
             seen[id(change.script)][0] = "tag:yaml.org,2002:str"
-            key, added = "env", {name: _text(value) for name, value in change.env.items()}
+            key, added = "env", {name: yaml_text(value) for name, value in change.env.items()}
         if not added:
             continue
         old = get(node, key)
         if old is None:
             seen[id(node)].append(
-                [_text(key), ["tag:yaml.org,2002:map", *([_text(k), v] for k, v in added.items())]]
+                [yaml_text(key), ["tag:yaml.org,2002:map", *([yaml_text(k), v] for k, v in added.items())]]
             )
         else:
-            seen[id(old)] += [[_text(k), v] for k, v in added.items()]
-    return _sorted(want) == _sorted(_plain(new.root, {}))
+            seen[id(old)] += [[yaml_text(k), v] for k, v in added.items()]
+    return same(want, nested(new.root, {}))
 
 
-def _sorted(plain: list) -> list:
+def same(one: list, other: list) -> bool:
+    return in_order(one) == in_order(other)
+
+
+def in_order(plain: list) -> list:
     """With the keys of mappings in order: where a new one was put doesn't matter."""
     if plain[0] == "tag:yaml.org,2002:map":
-        pairs = [[_sorted(k), _sorted(v)] for k, v in plain[1:]]
+        pairs = [[in_order(k), in_order(v)] for k, v in plain[1:]]
         return [plain[0], *sorted(pairs, key=lambda pair: repr(pair[0]))]
-    return [plain[0], *(_sorted(p) if isinstance(p, list) else p for p in plain[1:])]
+    return [plain[0], *(in_order(p) if isinstance(p, list) else p for p in plain[1:])]
 
 
 # --- WG004 and WG008: from the script to env: ---------------------------------------------------------
@@ -217,7 +223,7 @@ def _move_to_env(text: str, wf: Workflow, pastes: list[Paste], kept: list[Note])
             if paste.expr.start in done:
                 keep(paste, str(e))
         return
-    yield _Change(step, in_file, notes, node, _apply(node.value, list(edits)), env)
+    yield _Change(step, in_file, notes, node, apply_edits(node.value, list(edits)), env)
 
 
 def _shown(paste: Paste) -> str:
@@ -461,7 +467,7 @@ def _in_file(edit: Edit, positions: list[int], node: ScalarNode) -> Edit:
     return positions[start], positions[end - 1] + 1, new
 
 
-def _line_break(text: str, at: int) -> str:
+def line_break(text: str, at: int) -> str:
     """The line break at the end of the line of ``text[at]`` (of the one before, at the end)."""
     end = text.find("\n", at)
     end = text.rfind("\n") if end < 0 else end
@@ -476,7 +482,7 @@ def _yaml(value: str, flow: bool = False) -> str:
 
 def _env_edit(text: str, step: Step, before: str, env: dict[str, str]) -> Edit:
     """New lines at the top of the step's ``env:``, or an ``env:`` before its ``run:``/``with:``."""
-    br = _line_break(text, step.node.start_mark.index)
+    br = line_break(text, step.node.start_mark.index)
     if (old := get(step.node, "env")) is not None:
         at = old.value[0][0].start_mark
         if old.flow_style:
@@ -597,7 +603,7 @@ def _git_with_remote(script: str) -> str:
 
 def _credentials_edit(text: str, step: Step) -> Edit:
     uses, given = get(step.node, "uses"), get(step.node, "with")
-    br = _line_break(text, uses.start_mark.index)
+    br = line_break(text, uses.start_mark.index)
     if given is None:
         column = key_node(step.node, "uses").start_mark.column
         at = text.find("\n", uses.end_mark.index)
