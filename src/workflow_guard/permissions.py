@@ -535,7 +535,9 @@ def _constant(tokens: list[tuple[str, object]], name: str) -> str | None:
         before, after = at(k - 1)[1], at(k + 1)[1]
         if before in ("const", "let", "var") or after == "=>":
             given.append(k)
-        elif after in (",", ")", "}", "=") and _is_parameter(tokens, k + 1):
+        elif after in (",", ")", "}", "]", "=") and (
+            _is_parameter(tokens, k + 1) or _is_pattern(tokens, k + 1)
+        ):
             return None
         elif after == "=" or re.fullmatch(r"(?:[-+*/%&|^]|<<|>>>?|\*\*|&&|\|\||\?\?)=", str(after)):
             return None  # it gets another value later
@@ -618,6 +620,26 @@ def _is_parameter(tokens: list[tuple[str, object]], i: int) -> bool:
             depth -= 1
             if depth < 0 and value == ")":
                 return at + 1 < len(tokens) and tokens[at + 1][1] in ("=>", "{")
+    return False
+
+
+def _is_pattern(tokens: list[tuple[str, object]], i: int) -> bool:
+    """Does what stands before ``i`` get a value from taking one apart: ``{ q } =``, ``[q] of``?"""
+    depth = 0
+    for at in range(i, len(tokens) - 1):
+        value = tokens[at][1] if tokens[at][0] == "op" else ""
+        if value in ("(", "[", "{"):
+            depth += 1
+        elif value in (")", "]", "}"):
+            depth -= 1
+            if depth < 0:
+                if value == ")":
+                    return False
+                if tokens[at + 1][1] in ("=", "of", "in"):
+                    return True
+                depth = 0  # the bracket around it
+        elif value == ";" and depth == 0:
+            return False
     return False
 
 

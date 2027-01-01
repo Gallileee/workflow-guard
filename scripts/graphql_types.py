@@ -29,6 +29,7 @@ ONLY = {
     "Bot": _PERSON,
     "Mannequin": _PERSON,
     "RepositoryOwner": _PERSON,
+    "SearchResultItemConnection": "edges issueCount nodes pageInfo",  # the other counts are of other things
     "App": "databaseId description id name slug url",
     "Repository": """
         createdAt databaseId description forkCount hasDiscussionsEnabled hasIssuesEnabled

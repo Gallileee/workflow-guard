@@ -366,8 +366,8 @@ As soon as something isn't understood (an action not in the table, a GraphQL que
 it with its line, and `--fix` leaves the file's permissions alone. It also adds none to a reusable workflow: one that asks for
 more than its caller allows doesn't start.
 
-On 654 public workflows, the jobs that already have `permissions:` were compared with what comes out here: of 750 jobs that are
-understood, 287 are the same. The other differences were read in part, all those that looked like something missed here: most
+On 654 public workflows, the jobs that already have `permissions:` were compared with what comes out here: of 769 jobs that are
+understood, 291 are the same. The other differences were read in part, all those that looked like something missed here: most
 are permissions their authors grant and nothing uses, or a workflow-level grant meant for another job. Still, **read the diff and watch the first run**: a missing permission fails
 with `Resource not accessible by integration`.
 

@@ -113,6 +113,7 @@ def test_the_ways_to_write_it(text):
         (REPO % "issues", "Repository.issues"),
         (REPO % "id { x }", "Repository.id"),
         ("query($i: ID!) { node(id: $i) { id } }", "'node'"),
+        ("{ search(query: $q, type: DISCUSSION, first: 1) { discussionCount } }", "discussionCount"),
         ("fragment F on Node { id } query($i: ID!) { node(id: $i) { ...F ...F } }", "'node'"),
         ("query($i: ID!) { node(id: $i) { ... on Label { name } } }", "Label"),
         ("mutation { minimizeComment(input: $i) { clientMutationId } }", "minimizeComment"),

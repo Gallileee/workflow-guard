@@ -115,7 +115,7 @@ ReviewRequest asCodeOwner databaseId id pullRequest:PullRequest requestedReviewe
 ReviewRequestConnection edges:ReviewRequestEdge nodes:ReviewRequest pageInfo:PageInfo totalCount
 ReviewRequestEdge cursor node:ReviewRequest
 SearchResultItem
-SearchResultItemConnection codeCount discussionCount edges:SearchResultItemEdge issueCount issueSearchType lexicalFallbackReason nodes:SearchResultItem pageInfo:PageInfo repositoryCount userCount wikiCount
+SearchResultItemConnection edges:SearchResultItemEdge issueCount nodes:SearchResultItem pageInfo:PageInfo
 SearchResultItemEdge cursor node:SearchResultItem
 Status combinedContexts:StatusCheckRollupContextConnection commit:Commit context:StatusContext contexts:StatusContext id state
 StatusCheckRollup commit:Commit contexts:StatusCheckRollupContextConnection id state
