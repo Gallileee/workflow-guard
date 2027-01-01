@@ -4,6 +4,13 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
+## Unreleased
+
+- **Files that call each other twice a level** no longer take time that doubles with every level. Two kinds of check
+  followed each way through them on its own: what a job needs (WG002 and WG003, with `--fix`) and where the outputs of
+  local actions and called workflows come from (WG004 and WG007). 14 levels of local actions took 8 to 10 s and take
+  0.1 s; 40 levels never finished. The findings are the same.
+
 ## v0.53.0 — Releases split over files
 
 WG011 (a release built from the Actions cache) looked at the jobs of one file. Many releases aren't in one file: a local

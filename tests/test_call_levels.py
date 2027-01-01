@@ -3,6 +3,8 @@ worked out once, and is still the one of the call that asks.
 
 The tests count what is worked out and stop at a limit, so they fail fast instead of hanging."""
 
+from itertools import permutations
+
 import pytest
 
 from workflow_guard import permissions, taint
@@ -64,6 +66,10 @@ def use(name, step_id="s", x=""):
     return f"{{uses: ./.github/actions/{name}, id: {step_id}{given}}}"
 
 
+def with_env(step, token):
+    return f"{step[:-1]}, env: {{GH_TOKEN: '{token}'}}}}"
+
+
 def messages(wf, rule_id):
     return [f.message for f in check(wf) if f.rule_id == rule_id]
 
@@ -116,25 +122,43 @@ def test_local_actions_are_followed_once_for_the_needs(limit):
     assert not found.unknown and text_of(found.scopes) == "contents: write"
 
 
+@pytest.mark.parametrize("name", ["w0", "w1", "w2"])
+def test_what_is_said_about_a_loop_does_not_depend_on_who_asked_before(name):
+    files = {"w0": calling("w1", "w2", on="push"), "w1": calling("w2"), "w2": calling("w1")}
+    alone = needs_of(linked(files)[name], "j0").unknown[0]
+    for order in permutations(files):
+        wfs = linked(files)
+        for other in order:
+            needs_of(wfs[other], "j0")
+        assert needs_of(wfs[name], "j0").unknown[0] == alone
+
+
+TOKEN = "${{ github.token }}"
+PUSH = "{run: git push, shell: bash}"
+COMMENT = "{run: gh issue comment 1 -b hi, shell: bash}"
+GIVEN = "{run: gh issue comment 1 -b hi, shell: bash, env: {GH_TOKEN: '${{ inputs.x }}'}}"
+
+
 @pytest.mark.parametrize(
-    ("between", "second"),
+    ("inner", "steps", "scope"),
     [
-        ("uses: actions/checkout@v4", use("push")),
-        ("run: gh auth setup-git\n        env: {GH_TOKEN: '${{ github.token }}'}", use("push")),
+        (PUSH, [use("in"), "uses: actions/checkout@v4", use("in")], "contents"),
+        (
+            COMMENT,
+            [use("in"), f"{{run: 'gh auth login --with-token <<< {TOKEN}', shell: bash}}", use("in")],
+            "issues",
+        ),
+        (COMMENT, [use("in"), with_env(use("in"), TOKEN)], "issues"),
+        (COMMENT, [with_env(use("in"), "none"), with_env(use("in"), TOKEN)], "issues"),
+        (GIVEN, [use("in"), use("in", x=TOKEN)], "issues"),
     ],
 )
-def test_the_same_action_again_with_more_to_see(between, second):
-    files = {"push": action("{run: git push, shell: bash}")}
-    first = linked(files | {"w": job(use("push"), on="push")})["w"]
-    assert "contents" not in needs_of(first, "a").scopes
-    both = linked(files | {"w": job(use("push"), between, second, on="push")})["w"]
-    assert needs_of(both, "a").scopes["contents"] == "write"
-
-
-def test_the_same_action_again_with_the_token():
-    comment = action("{run: gh issue comment 1 -b hi, shell: bash, env: {GH_TOKEN: '${{ inputs.x }}'}}")
-    wf = linked({"say": comment, "w": job(use("say"), use("say", x="${{ github.token }}"), on="push")})["w"]
-    assert needs_of(wf, "a").scopes["issues"] == "write"
+def test_the_same_action_again_with_more_to_see(inner, steps, scope):
+    """Both calls are in an action, so they are on one line for the workflow."""
+    files = {"in": action(inner), "w": job(use("out"), on="push")}
+    before = needs_of(linked(files | {"out": action(*steps[:-1])})["w"], "a")
+    after = needs_of(linked(files | {"out": action(*steps)})["w"], "a")
+    assert before.scopes.get(scope) != "write" and after.scopes[scope] == "write", after.unknown
 
 
 # --- untrusted text in outputs ---
@@ -176,17 +200,14 @@ def test_each_call_tells_its_own_way():
     assert "github.head_ref" in two and "w.yml:7" in two and "steps.two.outputs.o" in two
 
 
-def test_a_loop_cut_in_one_place_is_not_the_answer_for_another():
-    """Inside ``a``, ``b`` can't go back to ``a``, so its output is clean there. Called first, it isn't."""
+@pytest.mark.parametrize("order", list(permutations(["a", "b", "c", "w"])))
+def test_a_loop_cut_in_one_place_is_not_the_answer_for_another(order):
+    """Inside ``a``, the others can't go back to it, so their output is clean there and only there."""
     files = {
         "a": action(use("b"), output=TITLE),
-        "b": action(use("a"), output="${{ steps.s.outputs.o }}"),
-        "w": job(
-            use("a", "one"),
-            use("b", "two"),
-            "run: echo ${{ steps.two.outputs.o }}",
-            on="issues",
-        ),
+        "b": action(use("c"), output="${{ steps.s.outputs.o }}"),
+        "c": action(use("a"), output="${{ steps.s.outputs.o }}"),
+        "w": job(use("a", "one"), use("b", "two"), "run: echo ${{ steps.two.outputs.o }}", on="issues"),
     }
-    (message,) = messages(linked(files)["w"], "WG004")
+    (message,) = messages(linked({name: files[name] for name in order})["w"], "WG004")
     assert "steps.two.outputs.o" in message
