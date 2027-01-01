@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 
 from yaml.nodes import MappingNode, Node, ScalarNode
 
-from . import jscript
+from . import graphql, jscript
 from .expressions import WILDCARD, ExpressionError, context_paths, find_expressions
 from .flow import VALUE
 from .scripts import GITHUB_SCRIPT, action_name, scripts
@@ -476,6 +476,17 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
             route = tokens[i + 1] if called and i + 1 < len(tokens) else ("", "")
             method, _, address = str(route[1]).partition(" ")
             wanted = route_needs(method, address) if route[0] == "str" and address else None
+        elif path in (["graphql"], ["graphql", "paginate"]) and called:
+            try:
+                document = _text(tokens, i + 1)
+                if document is None:
+                    raise graphql.Unread("the text of a GraphQL query isn't in sight")
+                for each, what in graphql.wanted(document).items():
+                    needs.add(each, line, what)
+            except graphql.Unread as why:
+                needs.unknown.append((line, str(why)))
+                return
+            continue
         elif len(path) == 2 and path[0] in _PUBLIC:
             wanted = "issues:read pull-requests:read" if path[0] == "search" else "-"
         elif len(path) == 2 and path[0] == "packages":
@@ -487,12 +498,7 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
         else:
             wanted = None
         if wanted is None:
-            why = (
-                "GraphQL calls aren't read"
-                if path[:1] == ["graphql"]
-                else f"what '{shown}' is used for isn't known"
-            )
-            needs.unknown.append((line, why))
+            needs.unknown.append((line, f"what '{shown}' is used for isn't known"))
             return
         needs.add(wanted_for(wanted, events), line, shown)
     if _another_name(tokens, names):
@@ -510,6 +516,36 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
             scope.state.read.add(key)
             _runs_commands(code, scope, line)
             _javascript(code, folder, line, inner=True)
+
+
+def _text(tokens: list[tuple[str, object]], i: int) -> str | None:
+    """The argument at ``i``, if it is one text, written there or in a ``const``."""
+
+    def at(k: int) -> tuple[str, object]:
+        return tokens[k] if 0 <= k < len(tokens) else ("", "")
+
+    if at(i + 1) not in (("op", ","), ("op", ")")):
+        return None
+    if at(i)[0] == "str":
+        return str(at(i)[1])
+    if at(i)[0] != "name":
+        return None
+    given = []
+    for k, token in enumerate(tokens):
+        if token != at(i) or at(k - 1)[1] in (".", "?."):
+            continue
+        after = at(k + 1)
+        declared = at(k - 1) in (("name", "const"), ("name", "let"), ("name", "var"))
+        if declared or after[1] == "=>" or _is_parameter(tokens, k + 1):
+            given.append(k)
+        elif after[0] == "op" and re.fullmatch(r"(?:[^=!<>]|<<|>>|>>>|\*\*|&&|\|\||\?\?)?=", str(after[1])):
+            return None  # it gets another value later
+    if len(given) != 1 or at(given[0] + 1) != ("op", "=") or at(given[0] + 2)[0] != "str":
+        return None
+    kind, value = at(given[0] + 3)
+    if (kind, value) not in (("", ""), ("op", ";"), ("op", ","), ("op", "}")) and kind != "name":
+        return None
+    return str(at(given[0] + 2)[1])
 
 
 def _another_name(tokens: list[tuple[str, object]], names: Mapping[str, str]) -> bool:
@@ -609,8 +645,9 @@ def _required(scope: Scope, tokens: list[tuple[str, object]]) -> list[tuple[str,
 
 
 def _flat(tokens: list[jscript.Lexeme]) -> list[tuple[str, object]]:
-    """The tokens, with those inside ``${...}`` of a template after it."""
+    """The tokens, with those inside the ``${...}`` of templates at the end."""
     flat: list[tuple[str, object]] = []
+    inside: list[tuple[str, object]] = []
     for kind, value in tokens:
         if kind != "tmpl":
             flat.append((kind, value))
@@ -619,5 +656,5 @@ def _flat(tokens: list[jscript.Lexeme]) -> list[tuple[str, object]]:
         flat.append(("str", text))
         for part in value:
             if isinstance(part, list):
-                flat += [("op", ";"), *_flat(part)]
-    return flat
+                inside += [("op", ";"), *_flat(part)]
+    return flat + inside

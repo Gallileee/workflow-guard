@@ -780,3 +780,91 @@ def test_a_baseline_from_before_the_advice_still_hides_the_finding(tmp_path, mon
     out = io.StringIO()
     run(["--baseline", ".github/workflow-guard-baseline.json"], out=out, err=io.StringIO())
     assert "WG002" not in out.getvalue()
+
+
+# --- GraphQL ---
+
+QUERY = "query($o: String!, $n: Int!) { repository(owner: $o, name: $o) { issue(number: $n) { title } } }"
+
+
+@pytest.mark.parametrize(
+    "js",
+    [
+        f"await github.graphql(`{QUERY}`, {{ o, n }})",
+        f"const q = `{QUERY}`\nconst r = await github.graphql(q, {{ o }})",
+        f"const q = /* GraphQL */ `{QUERY}`;\nfor (const n of all) await github.graphql(q)",
+        f"await github.graphql.paginate(`{QUERY}`)",
+        'github.graphql(`{ repository(owner: "${context.repo.owner}", name: "x") { issue(number: ${n}) { id } } }`, {})',
+        'github.graphql(\'{ repository(owner: "a", name: "${{ inputs.name }}") { issue(number: 1) { id } } }\')',
+    ],
+)
+def test_the_query_of_a_github_script_is_read(js):
+    assert scopes(script(js)) == "issues: read"
+
+
+@pytest.mark.parametrize(
+    "js",
+    [
+        "github.graphql(query)",
+        f"github.graphql(`{QUERY}` + more)",
+        f"github.graphql(`{QUERY}`.replace('issue', what))",
+        "github.graphql(`{ repository(owner: \"${o}\") { issue(number: 1) { id } } }`.replace('issue', what))",
+        f"const q = `{QUERY}` + more\ngithub.graphql(q)",
+        f"const q = `{QUERY}`.replace('issue', what)\ngithub.graphql(q)",
+        f"let q = `{QUERY}`\nif (x) q = other\ngithub.graphql(q)",
+        f"let q = `{QUERY}`\nq += other\ngithub.graphql(q)",
+        f"const q = `{QUERY}`\nconst f = (q) => github.graphql(q)",
+        f"const q = `{QUERY}`\nconst f = async q => github.graphql(q)",
+        f"const q = `{QUERY}`\nfor (const q of all) github.graphql(q)",
+        f"x.q = `{QUERY}`\ngithub.graphql(q)",
+        f"const q = `{QUERY}`\ngithub.graphql(q.x)",
+        f"const q = `{QUERY}`\ngithub.graphql(q + more)",
+        "const fields = 'id'\ngithub.graphql(`{ repository(owner: 1, name: 2) { ${fields} } }`)",
+        "github.graphql({ query })",
+        "const run = github.graphql",
+        "github.graphql.defaults({})",
+    ],
+)
+def test_a_query_that_isnt_in_sight_is_unknown(js):
+    assert "graphql" in unknown(script(js)).lower()
+
+
+def test_a_mutation_says_what_asks_for_writing():
+    js = "github.graphql(`mutation { addDiscussionComment(input: {body: $b}) { comment { id } } }`)"
+    found = needs(script(js))
+    assert text_of(found.scopes) == "discussions: write"
+    assert found.why["discussions"][1] == "GraphQL's addDiscussionComment"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"gh api graphql -f query='{QUERY}' -F o=$OWNER -F n=5 --jq .data",
+        f"gh api graphql --paginate --raw-field query='{QUERY}'",
+        f"gh api graphql --field=query='{QUERY}' -f o=x",
+        f"gh api graphql -fquery='{QUERY}'",
+        'gh api graphql -f query="{ repository(owner: \\"$OWNER\\", name: \\"x\\") { issue(number: $N) { id } } }"',
+        "gh api graphql -f query='\n      query { # x\n        repository(owner: 1, name: 2) { issue(number: 3) { id } }\n      }'",
+        "ID=$(gh api graphql -f query='{ repository(owner: 1, name: 2) { issue(number: 3) { id } } }' -q .data)",
+    ],
+)
+def test_the_query_of_gh_api_graphql_is_read(command):
+    assert scopes(f"- env: {{GH_TOKEN: '{TOKEN}'}}\n  run: |\n    {command}") == "issues: read"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql",
+        "gh api graphql -f query=@q.graphql",
+        "gh api graphql -F query=@-",
+        'gh api graphql -f query="$QUERY"',
+        'gh api graphql -f query="{ repository(owner: 1, name: 2) { $FIELDS } }"',
+        "gh api graphql --input q.json",
+        f"gh api graphql --input q.json -f query='{QUERY}'",
+        f"gh api graphql -f query='{QUERY}' -f query=\"$OTHER\"",
+        'curl -H "Authorization: bearer $GH_TOKEN" -d @q.json https://api.github.com/graphql',
+    ],
+)
+def test_a_query_gh_gets_from_elsewhere_is_unknown(command):
+    assert "GraphQL" in unknown(f"- env: {{GH_TOKEN: '{TOKEN}'}}\n  run: |\n    {command}")
