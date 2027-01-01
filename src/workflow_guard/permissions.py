@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 
 from yaml.nodes import MappingNode, Node, ScalarNode
 
-from . import jscript
+from . import graphql, jscript
 from .expressions import WILDCARD, ExpressionError, context_paths, find_expressions
 from .flow import VALUE
 from .scripts import GITHUB_SCRIPT, action_name, scripts
@@ -447,6 +447,7 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
     names = calls()[0]
     merged = any(value == "endpoint" for _, value in tokens)
     files, given_to = _required(scope, tokens), _bound(tokens)
+    constants: dict[object, str | None] = {}
     i = 0
     while i < len(tokens):
         kind, value = tokens[i]
@@ -476,6 +477,20 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
             route = tokens[i + 1] if called and i + 1 < len(tokens) else ("", "")
             method, _, address = str(route[1]).partition(" ")
             wanted = route_needs(method, address) if route[0] == "str" and address else None
+        elif path in (["graphql"], ["graphql", "paginate"]) and called:
+            try:
+                (kind, value), after = (*tokens[i + 1 : i + 3], ("", ""), ("", ""))[:2]
+                if kind == "name" and value not in constants:
+                    constants[value] = _constant(tokens, str(value))
+                document = constants.get(value) if kind == "name" else value if kind == "str" else None
+                if document is None or after not in (("op", ","), ("op", ")")):
+                    raise graphql.Unread("the text of a GraphQL query isn't in sight")
+                for each, what in graphql.wanted(str(document)).items():
+                    needs.add(each, line, what)
+            except graphql.Unread as why:
+                needs.unknown.append((line, str(why)))
+                return
+            continue
         elif len(path) == 2 and path[0] in _PUBLIC:
             wanted = "issues:read pull-requests:read" if path[0] == "search" else "-"
         elif len(path) == 2 and path[0] == "packages":
@@ -487,12 +502,7 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
         else:
             wanted = None
         if wanted is None:
-            why = (
-                "GraphQL calls aren't read"
-                if path[:1] == ["graphql"]
-                else f"what '{shown}' is used for isn't known"
-            )
-            needs.unknown.append((line, why))
+            needs.unknown.append((line, f"what '{shown}' is used for isn't known"))
             return
         needs.add(wanted_for(wanted, events), line, shown)
     if _another_name(tokens, names):
@@ -510,6 +520,32 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
             scope.state.read.add(key)
             _runs_commands(code, scope, line)
             _javascript(code, folder, line, inner=True)
+
+
+def _constant(tokens: list[tuple[str, object]], name: str) -> str | None:
+    """The text of ``const name = '...'``, if nothing else in the script has or changes that name."""
+
+    def at(k: int) -> tuple[str, object]:
+        return tokens[k] if 0 <= k < len(tokens) else ("", "")
+
+    given = []
+    for k, token in enumerate(tokens):
+        if token != ("name", name) or at(k - 1)[1] in (".", "?."):
+            continue
+        before, after = at(k - 1)[1], at(k + 1)[1]
+        if before in ("const", "let", "var") or after == "=>":
+            given.append(k)
+        elif after in (",", ")", "}", "]", "=") and (
+            _is_parameter(tokens, k + 1) or _is_pattern(tokens, k + 1)
+        ):
+            return None
+        elif after == "=" or re.fullmatch(r"(?:[-+*/%&|^]|<<|>>>?|\*\*|&&|\|\||\?\?)=", str(after)):
+            return None  # it gets another value later
+    if len(given) != 1 or at(given[0] + 1) != ("op", "=") or at(given[0] + 2)[0] != "str":
+        return None
+    kind, value = at(given[0] + 3)
+    ends = kind in ("", "name") or (kind == "op" and value in (";", ",", "}"))
+    return str(at(given[0] + 2)[1]) if ends else None
 
 
 def _another_name(tokens: list[tuple[str, object]], names: Mapping[str, str]) -> bool:
@@ -587,6 +623,26 @@ def _is_parameter(tokens: list[tuple[str, object]], i: int) -> bool:
     return False
 
 
+def _is_pattern(tokens: list[tuple[str, object]], i: int) -> bool:
+    """Does what stands before ``i`` get a value from taking one apart: ``{ q } =``, ``[q] of``?"""
+    depth = 0
+    for at in range(i, len(tokens) - 1):
+        value = tokens[at][1] if tokens[at][0] == "op" else ""
+        if value in ("(", "[", "{"):
+            depth += 1
+        elif value in (")", "]", "}"):
+            depth -= 1
+            if depth < 0:
+                if value == ")":
+                    return False
+                if tokens[at + 1][1] in ("=", "of", "in"):
+                    return True
+                depth = 0  # the bracket around it
+        elif value == ";" and depth == 0:
+            return False
+    return False
+
+
 def _required(scope: Scope, tokens: list[tuple[str, object]]) -> list[tuple[str, str]] | None:
     """The files a script ``require``s from the repository; None if there are none, or one can't be read."""
     found = []
@@ -609,8 +665,9 @@ def _required(scope: Scope, tokens: list[tuple[str, object]]) -> list[tuple[str,
 
 
 def _flat(tokens: list[jscript.Lexeme]) -> list[tuple[str, object]]:
-    """The tokens, with those inside ``${...}`` of a template after it."""
+    """The tokens, with those inside the ``${...}`` of templates at the end."""
     flat: list[tuple[str, object]] = []
+    inside: list[tuple[str, object]] = []
     for kind, value in tokens:
         if kind != "tmpl":
             flat.append((kind, value))
@@ -619,5 +676,5 @@ def _flat(tokens: list[jscript.Lexeme]) -> list[tuple[str, object]]:
         flat.append(("str", text))
         for part in value:
             if isinstance(part, list):
-                flat += [("op", ";"), *_flat(part)]
-    return flat
+                inside += [("op", ";"), *_flat(part)]
+    return flat + inside

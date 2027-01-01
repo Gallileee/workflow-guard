@@ -1,5 +1,32 @@
 # Progress log
 
+## 2027-01-01: GraphQL calls are read for `permissions:`
+
+Why: next step 2 of the entry of 2026-12-29. Measured first: PowerShell steps (step 1) would change about 5 findings of the
+corpus, while 12 jobs without `permissions:` had nothing but a GraphQL call that wasn't understood.
+
+Acceptance criteria: docs/plans/2027-01-01-graphql-permissions.md.
+
+Done:
+- `graphql.py`: a parser for queries, and a walk through the schema that adds up the permission of each type.
+- `graphql_types.py`: 132 types, generated from the public schema. Anything outside of it makes the job unknown, by name.
+- The query may stand in the call or in a `const` that nothing else has or changes.
+
+Measured: all 12 jobs are fixed now (11 are copies of one workflow), and nothing else in the corpus changes. Of the jobs in both
+corpora that mention GraphQL, 57 are understood, before 16. Where their authors declare `permissions:`, the only thing
+GraphQL adds to them is `issues: read` for the issues a pull request closes, in two public repositories, where
+anyone may read them. 220,000 random queries gave the same permissions as a second walk on top of graphql-core (the same table, but
+its parser and the whole schema). Mutation checks: 28 mutants; 7 survived the first tests, and what they showed
+is tested now, but for three that change nothing or only the reason that is given.
+
+Not checked: a run on GitHub with exactly these permissions, in a private repository, where reading needs them too.
+
+Next steps:
+1. The mutations without evidence (`minimizeComment`, `addReaction`, `resolveReviewThread`, the draft ones): try each with one
+   permission at a time in a private test repository (owner).
+2. PowerShell steps in `--fix` (`$env:NAME`), about 5 findings in the corpus.
+3. WG011: an artifact that a job in between changes and uploads again.
+
 ## 2027-01-01: each question about a called file is answered once
 
 Why: next step 3 of the entry below. A few small files could keep the tool busy for hours.

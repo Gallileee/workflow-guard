@@ -32,5 +32,7 @@ select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/workflow_guard/api.py" = ["E501"]  # a generated table
+"src/workflow_guard/graphql_types.py" = ["E501"]
+"tests/test_graphql.py" = ["E501"]  # tables of documents
 "tests/test_permissions.py" = ["E501"]  # tables of steps
 "tests/test_grant.py" = ["E501"]

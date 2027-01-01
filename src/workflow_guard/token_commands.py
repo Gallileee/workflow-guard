@@ -24,6 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import graphql
 from .api import CALLS
 from .expressions import find_expressions
 from .flow import VALUE, Command
@@ -757,6 +758,9 @@ class _Reader:
     def gh(self, rest: list[str]) -> None:
         if rest[:1] == ["api"]:
             method, plain = _parsed(rest[1:], _GH_VALUE, _GH_SENDS)
+            if [p.strip("/") for p in plain] == ["graphql"]:
+                self.graphql(rest[1:])
+                return
             self.address(method, plain[0] if plain else "", "gh api")
             return
         words = [w for w in rest if not w.startswith("-")]
@@ -777,6 +781,25 @@ class _Reader:
         if "--discussion-category" in text:
             known += " discussions:write"
         self.add(known, f"gh {command}")
+
+    def graphql(self, rest: list[str]) -> None:
+        """``gh api graphql -f query='...'``"""
+        text = None
+        for i, word in enumerate(rest):
+            option = re.match(r"(-[fF]|--(?:raw-)?field)(?:=|(?=.)|$)", word, re.DOTALL)
+            value = (word[option.end() :] or "".join(rest[i + 1 : i + 2])) if option else ""
+            if word.startswith("--input") or (value.startswith("query=") and text is not None):
+                text = None
+                break
+            if value.startswith("query="):
+                text = value.removeprefix("query=")
+        try:
+            if text is None or re.match(r"@|\$", text):
+                raise graphql.Unread("the text of a GraphQL query isn't in sight")
+            for wanted, what in graphql.wanted(text.replace(_EXPRESSION, VALUE)).items():
+                self.add(wanted, what)
+        except graphql.Unread as why:
+            self.unknown(str(why))
 
     def curl(self, tool: str, rest: list[str]) -> None:
         method, plain = _parsed(
