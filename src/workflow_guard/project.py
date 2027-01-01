@@ -9,10 +9,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from yaml.nodes import MappingNode, Node
 
 from .workflow import ACTION_FILES, Workflow, file_key, get, repo_root, scalar
+
+if TYPE_CHECKING:
+    from .permissions import Needs
+    from .taint import Taint
 
 __all__ = ["Project", "call_site", "file_key", "repo_root"]
 
@@ -27,6 +32,12 @@ class Project:
         self.files = {wf.key: wf for wf in workflows}
         self._keys: dict[Path, str] = {}  # of the files ``uses:`` values name, each looked up once
         self._callers: dict[str, list[tuple[Workflow, MappingNode]]] | None = None
+        self._reached: dict[str, frozenset[str]] = {}
+        # Answers about called files, each worked out once: two calls a level are 2^levels paths.
+        self.needs: dict[tuple[str, str], Needs] = {}
+        """``permissions._called``: what a job of a called workflow needs, if all of it is known."""
+        self.outputs: dict[tuple[str, frozenset[str], frozenset[str]], dict[str, Taint]] = {}
+        """``Tracker._called_outputs``: by file, its tainted inputs and the files it can't enter."""
 
     def _file(self, path: Path) -> Workflow | None:
         if path not in self._keys:
@@ -49,6 +60,22 @@ class Project:
                     if (called := self.reusable_workflow(wf, scalar(get(job, "uses")))) is not None:
                         self._callers.setdefault(called.key, []).append((wf, job))
         return self._callers.get(callee.key, [])
+
+    def reached(self, wf: Workflow) -> frozenset[str]:
+        """The keys of the checked files that ``wf`` calls, and that those call."""
+        if wf.key not in self._reached:
+            found: set[str] = set()
+            left = [wf]
+            while left:
+                file = left.pop()
+                calls = [self.reusable_workflow(file, scalar(get(job, "uses"))) for _, job in file.jobs()]
+                calls += [self.local_action(file, step.uses) for step in file.steps()]
+                for callee in calls:
+                    if callee is not None and callee.key not in found:
+                        found.add(callee.key)
+                        left.append(callee)
+            self._reached[wf.key] = frozenset(found)
+        return self._reached[wf.key]
 
     def local_action(self, caller: Workflow, uses: str | None) -> Workflow | None:
         """The checked action a step's ``uses: ./dir`` runs, if any."""

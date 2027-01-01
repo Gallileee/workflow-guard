@@ -1,5 +1,27 @@
 # Progress log
 
+## 2027-01-01: each question about a called file is answered once
+
+Why: next step 3 of the entry below. A few small files could keep the tool busy for hours.
+
+Done:
+- `permissions.py`: what a job of a called workflow needs is kept if all of it is known. Then it met no loop of calls, so it
+  is the same for every caller. At the first unknown the search ends, since only that one is said. Inside one job, a local
+  action that is used again with the same inputs, variables and state is skipped.
+- `taint.py`: the outputs of a called file are kept per set of tainted inputs, with a placeholder for each; a call then puts
+  in its own way to the input. In a loop of calls the files further up that the callee can reach are part of the key.
+- The same pattern was measured in the outputs (local actions: 14 levels 10 s), so that is fixed too. WG011 has its limits.
+
+Measured (seconds, main and now): called workflows, 15 levels 2.3 and 0.33; with outputs, 13 levels 0.76 and 0.27; local
+actions, 14 levels 10.0 and 0.09; eight workflows that all call each other 72 and 0.2. 60 levels take 0.15 to 1.5 s. Both
+corpora (654 and 2,611 files) give the same output byte for byte, and so do about 6,000 random projects whose files call each
+other, with loops, findings and `--fix --diff`. Mutation checks: 12 mutants, all caught by `test_call_levels.py`.
+
+Known limit: calls that each pass another set of tainted inputs, or many files with outputs that all call each other,
+still are different questions, and their number can double with every input or file (16 inputs over 16 levels: 19 s). GitHub rejects loops of calls.
+
+Next steps: those of the entry below, without 3.
+
 ## 2026-12-29: WG011 follows releases over files
 
 Why: next step 3 of the entry below. Releases split into `setup`, `build.yml` and `release.yml` were mostly missed.
