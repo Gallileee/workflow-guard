@@ -55,6 +55,16 @@ def wanted_for(needs: str, events: set[str]) -> str:
     return choose(events, issue, pull)
 
 
+def graphql_needs(document: str, scope: Scope, text: str, events: set[str]) -> list[tuple[str, str]]:
+    """What a GraphQL document in ``text`` needs, and what asks for it. Raises ``graphql.Unread``."""
+    found = []
+    for wanted, what in graphql.wanted(document).items():
+        if "|" in wanted and ("discussion" in text.lower() or scope.names_discussions()):
+            raise graphql.Unread(f"whether {what} is for a discussion isn't known")
+        found.append((wanted_for(wanted, events), what))
+    return found
+
+
 _PUBLIC = {"users", "orgs", "teams", "rate_limit", "meta", "emojis", "gitignore", "markdown", "gists", "user"}
 """Addresses that aren't about this repository; ``permissions:`` says nothing about them."""
 _GOES_ON = {"contents", "ref", "refs", "matching-refs", "readme"}
@@ -796,7 +806,9 @@ class _Reader:
         try:
             if text is None or re.match(r"@|\$", text):
                 raise graphql.Unread("the text of a GraphQL query isn't in sight")
-            for wanted, what in graphql.wanted(text.replace(_EXPRESSION, VALUE)).items():
+            shown = " ".join(rest)
+            events = self.scope.wf.triggers() if re.search(r"pull|\bpr\b", shown, re.IGNORECASE) else set()
+            for wanted, what in graphql_needs(text.replace(_EXPRESSION, VALUE), self.scope, shown, events):
                 self.add(wanted, what)
         except graphql.Unread as why:
             self.unknown(str(why))

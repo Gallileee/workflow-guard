@@ -386,9 +386,10 @@ query($owner: String!, $name: String!, $n: Int!) {
 }
 ```
 
-A mutation is known only if its permission is documented or was tried: those on discussions, merging and auto-merge. Any other
-one (`minimizeComment`, `resolveReviewThread`, ...), a field outside the table and a query whose text isn't in the script are
-named as not understood. Reading errs on the side of more.
+The permissions were [measured](https://github.com/Gallileee/workflow-guard/blob/main/docs/graphql-permissions.md) with jobs that each had another set of them. Some are hard to guess:
+`resolveReviewThread` and the draft mutations need `contents: write` next to `pull-requests: write`, and `closingIssuesReferences`
+is silently empty without `issues: read`. A mutation that wasn't measured, a field outside the table and a query whose text isn't in the
+script are named as not understood. Reading errs on the side of more.
 
 ### Pinning actions automatically
 

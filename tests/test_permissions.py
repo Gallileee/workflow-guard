@@ -875,3 +875,39 @@ def test_the_query_of_gh_api_graphql_is_read(command):
 )
 def test_a_query_gh_gets_from_elsewhere_is_unknown(command):
     assert "GraphQL" in unknown(f"- env: {{GH_TOKEN: '{TOKEN}'}}\n  run: |\n    {command}")
+
+
+MINIMIZE = (
+    "mutation($i: ID!) { minimizeComment(input: {subjectId: $i, classifier: OUTDATED}) { clientMutationId } }"
+)
+
+
+@pytest.mark.parametrize(
+    ("on", "expected"),
+    [
+        ("push", "issues: write, pull-requests: write"),
+        ("issue_comment", "issues: write, pull-requests: write"),
+        ("issues", "issues: write"),
+        ("pull_request", "pull-requests: write"),
+    ],
+)
+def test_a_comment_is_on_an_issue_or_a_pull_request(on, expected):
+    js = f"github.graphql(`{MINIMIZE}`, {{ i: context.payload.comment.node_id }})"
+    assert scopes(script(js), on=on) == expected
+    gh = f"- env: {{GH_TOKEN: '{TOKEN}', PR: 1}}\n  run: |\n    gh api graphql -f query='{MINIMIZE}' -f i=$PR"
+    assert scopes(gh, on=on) == expected
+
+
+def test_or_on_a_discussion_which_isnt_told_apart():
+    js = f"github.graphql(`{MINIMIZE}`, {{ i }})"
+    assert "discussion" in unknown(script(js), on="discussion_comment")
+    assert "discussion" in unknown(script("const i = await discussionComment()\n" + js))
+    gh = f"- env: {{GH_TOKEN: '{TOKEN}'}}\n  run: |\n    gh api graphql -f query='{MINIMIZE}' -f i=$I"
+    assert "discussion" in unknown(gh, on="discussion")
+    assert "discussion" in unknown("- id: discussion\n  run: echo\n" + gh)
+
+
+def test_gh_pr_ready_needs_to_write_contents():
+    for command in ("gh pr ready 1", "gh pr ready 1 --undo"):
+        found = scopes(f"- env: {{GH_TOKEN: '{TOKEN}'}}\n  run: {command}")
+        assert found == "contents: write, pull-requests: write"

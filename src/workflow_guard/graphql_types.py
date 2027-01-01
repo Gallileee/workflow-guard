@@ -5,7 +5,12 @@ One type a line: its name and its fields, those that have fields themselves with
 
 TYPES = """\
 Actor avatarUrl login resourcePath url
+AddCommentPayload clientMutationId commentEdge:IssueCommentEdge subject:Node
 AddDiscussionCommentPayload clientMutationId comment:DiscussionComment
+AddLabelsToLabelablePayload clientMutationId labelable:Labelable
+AddPullRequestReviewPayload clientMutationId pullRequestReview:PullRequestReview reviewEdge:PullRequestReviewEdge
+AddPullRequestReviewThreadReplyPayload clientMutationId comment:PullRequestReviewComment
+AddReactionPayload clientMutationId reaction:Reaction reactionGroups:ReactionGroup subject:Reactable
 App databaseId description id name slug url
 Assignee
 AssigneeConnection edges:AssigneeEdge nodes:Assignee pageInfo:PageInfo totalCount
@@ -19,6 +24,8 @@ CheckSuite app:App branch:Ref checkRuns:CheckRunConnection commit:Commit conclus
 CheckSuiteConnection edges:CheckSuiteEdge nodes:CheckSuite pageInfo:PageInfo totalCount
 CheckSuiteEdge cursor node:CheckSuite
 CloseDiscussionPayload clientMutationId discussion:Discussion
+CloseIssuePayload clientMutationId issue:Issue
+ClosePullRequestPayload clientMutationId pullRequest:PullRequest
 ClosedEvent actor:Actor closer:Closer createdAt duplicateOf:IssueOrPullRequest id resourcePath stateReason url
 Closer
 Commit abbreviatedOid additions associatedPullRequests:PullRequestConnection author:GitActor authoredByCommitter authoredDate authors:GitActorConnection changedFiles changedFilesIfAvailable checkSuites:CheckSuiteConnection commitResourcePath commitUrl committedDate committedViaWeb committer:GitActor deletions file:TreeEntry history:CommitHistoryConnection id message messageBody messageBodyHTML messageHeadline messageHeadlineHTML oid onBehalfOf:Organization parents:CommitConnection pushedDate repository:Repository resourcePath status:Status statusCheckRollup:StatusCheckRollup tarballUrl tree:Tree treeResourcePath treeUrl url viewerCanSubscribe viewerSubscription zipballUrl
@@ -26,6 +33,8 @@ CommitConnection edges:CommitEdge nodes:Commit pageInfo:PageInfo totalCount
 CommitEdge cursor node:Commit
 CommitHistoryConnection edges:CommitEdge nodes:Commit pageInfo:PageInfo totalCount
 ConnectedEvent actor:Actor createdAt id isCrossRepository source:ReferencedSubject subject:ReferencedSubject
+ConvertPullRequestToDraftPayload clientMutationId pullRequest:PullRequest
+CreateCommitOnBranchPayload clientMutationId commit:Commit ref:Ref
 CreateDiscussionPayload clientMutationId discussion:Discussion
 CrossReferencedEvent actor:Actor createdAt id isCrossRepository referencedAt resourcePath source:ReferencedSubject target:ReferencedSubject url willCloseTarget
 DeleteDiscussionCommentPayload clientMutationId comment:DiscussionComment
@@ -58,13 +67,17 @@ IssueTimelineItemsEdge cursor node:IssueTimelineItems
 Label color createdAt description id isDefault issues:IssueConnection name pullRequests:PullRequestConnection repository:Repository resourcePath updatedAt url
 LabelConnection edges:LabelEdge nodes:Label pageInfo:PageInfo totalCount
 LabelEdge cursor node:Label
-LabeledEvent actor:Actor createdAt id label:Label
+Labelable labels:LabelConnection viewerCanLabel
+LabeledEvent actor:Actor createdAt id label:Label labelable:Labelable
 Mannequin avatarUrl databaseId id login name resourcePath url
 MarkDiscussionCommentAsAnswerPayload clientMutationId discussion:Discussion
+MarkPullRequestReadyForReviewPayload clientMutationId pullRequest:PullRequest
 MergePullRequestPayload actor:Actor clientMutationId pullRequest:PullRequest
 Milestone closed closedAt closedIssueCount createdAt creator:Actor description descriptionHTML dueOn id issues:IssueConnection number openIssueCount progressPercentage pullRequests:PullRequestConnection repository:Repository resourcePath state title updatedAt url viewerCanClose viewerCanReopen
 MilestoneConnection edges:MilestoneEdge nodes:Milestone pageInfo:PageInfo totalCount
 MilestoneEdge cursor node:Milestone
+Minimizable isMinimized minimizedReason viewerCanMinimize viewerCanUnminimize
+MinimizeCommentPayload clientMutationId minimizedComment:Minimizable
 Node id
 Organization avatarUrl databaseId id login name resourcePath url
 PageInfo endCursor hasNextPage hasPreviousPage startCursor
@@ -91,12 +104,13 @@ PullRequestTimelineItemsConnection edges:PullRequestTimelineItemsEdge filteredCo
 PullRequestTimelineItemsEdge cursor node:PullRequestTimelineItems
 Query node:Node nodes:Node organization:Organization rateLimit:RateLimit repository:Repository repositoryOwner:RepositoryOwner search:SearchResultItemConnection user:User viewer:User
 RateLimit cost limit nodeCount remaining resetAt used
+Reactable databaseId id reactionGroups:ReactionGroup reactions:ReactionConnection viewerCanReact
 ReactingUserConnection edges:ReactingUserEdge nodes:User pageInfo:PageInfo totalCount
 ReactingUserEdge cursor node:User reactedAt
-Reaction content createdAt databaseId id user:User
+Reaction content createdAt databaseId id reactable:Reactable user:User
 ReactionConnection edges:ReactionEdge nodes:Reaction pageInfo:PageInfo totalCount viewerHasReacted
 ReactionEdge cursor node:Reaction
-ReactionGroup content createdAt users:ReactingUserConnection viewerHasReacted
+ReactionGroup content createdAt subject:Reactable users:ReactingUserConnection viewerHasReacted
 Ref associatedPullRequests:PullRequestConnection id name prefix repository:Repository target:GitObject
 RefConnection edges:RefEdge nodes:Ref pageInfo:PageInfo totalCount
 RefEdge cursor node:Ref
@@ -107,10 +121,15 @@ ReleaseAssetConnection edges:ReleaseAssetEdge nodes:ReleaseAsset pageInfo:PageIn
 ReleaseAssetEdge cursor node:ReleaseAsset
 ReleaseConnection edges:ReleaseEdge nodes:Release pageInfo:PageInfo totalCount
 ReleaseEdge cursor node:Release
+RemoveLabelsFromLabelablePayload clientMutationId labelable:Labelable
+RemoveReactionPayload clientMutationId reaction:Reaction reactionGroups:ReactionGroup subject:Reactable
 ReopenDiscussionPayload clientMutationId discussion:Discussion
+ReopenIssuePayload clientMutationId issue:Issue
+ReopenPullRequestPayload clientMutationId pullRequest:PullRequest
 Repository createdAt databaseId defaultBranchRef:Ref description discussion:Discussion discussionCategories:DiscussionCategoryConnection discussionCategory:DiscussionCategory discussions:DiscussionConnection forkCount hasDiscussionsEnabled hasIssuesEnabled homepageUrl id isArchived isFork isPrivate isTemplate issue:Issue issueOrPullRequest:IssueOrPullRequest issues:IssueConnection label:Label labels:LabelConnection latestRelease:Release milestone:Milestone milestones:MilestoneConnection name nameWithOwner object:GitObject owner:RepositoryOwner pullRequest:PullRequest pullRequests:PullRequestConnection pushedAt ref:Ref refs:RefConnection release:Release releases:ReleaseConnection resourcePath sshUrl stargazerCount updatedAt url visibility
 RepositoryOwner avatarUrl id login resourcePath url
 RequestedReviewer
+ResolveReviewThreadPayload clientMutationId thread:PullRequestReviewThread
 ReviewRequest asCodeOwner databaseId id pullRequest:PullRequest requestedReviewer:RequestedReviewer
 ReviewRequestConnection edges:ReviewRequestEdge nodes:ReviewRequest pageInfo:PageInfo totalCount
 ReviewRequestEdge cursor node:ReviewRequest
@@ -127,8 +146,12 @@ Tag abbreviatedOid commitResourcePath commitUrl id message name oid repository:R
 Tree abbreviatedOid commitResourcePath commitUrl entries:TreeEntry id oid repository:Repository
 TreeEntry extension isGenerated lineCount mode name nameRaw object:GitObject oid path pathRaw repository:Repository size type
 UnmarkDiscussionCommentAsAnswerPayload clientMutationId discussion:Discussion
+UnminimizeCommentPayload clientMutationId unminimizedComment:Minimizable
+UnresolveReviewThreadPayload clientMutationId thread:PullRequestReviewThread
 UpdateDiscussionCommentPayload clientMutationId comment:DiscussionComment
 UpdateDiscussionPayload clientMutationId discussion:Discussion
+UpdateIssuePayload actor:Actor clientMutationId issue:Issue
+UpdatePullRequestPayload actor:Actor clientMutationId pullRequest:PullRequest
 User avatarUrl databaseId id login name resourcePath url
 UserConnection edges:UserEdge nodes:User pageInfo:PageInfo totalCount
 UserEdge cursor node:User
