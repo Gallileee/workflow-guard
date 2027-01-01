@@ -85,6 +85,8 @@ TOJSON = "tojson"
 INPUT = "input"
 """An input of a composite action or reusable workflow whose callers aren't known: any of them
 may pass untrusted text."""
+_GIVEN = "given"
+"""An input named by ``source``, in what ``Project.outputs`` keeps: the taint a call passes in."""
 
 _SAFE_INPUT_TYPES = ("boolean", "number")
 """``workflow_call`` input types that can't carry text."""
@@ -376,7 +378,16 @@ class Tracker:
         if callee is None or callee.key in self._stack:
             return {}
         inputs = self.with_taints(get(node, "with"), scope, where)
-        return Tracker(callee, inputs, self._stack).outputs()
+        # Which outputs are tainted depends on which inputs are, not on how: each call's own way to
+        # an input is put in afterwards. The files further up count only if the callee gets to them.
+        key = callee.key, frozenset(inputs), self._stack & project.reached(callee)
+        if key not in project.outputs:
+            given = {name: Taint(_GIVEN, name, Severity.LOW) for name in inputs}
+            project.outputs[key] = Tracker(callee, given, self._stack).outputs()
+        return {
+            name: replace(inputs[t.source], via=(*inputs[t.source].via, *t.via)) if t.kind == _GIVEN else t
+            for name, t in project.outputs[key].items()
+        }
 
     def _apply_action_outputs(self, step: Step, step_id: str, own: Scope, scope: Scope) -> None:
         """After a step that runs a local action: its tainted outputs, as ``steps.<id>.outputs.*``."""

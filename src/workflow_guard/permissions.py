@@ -133,6 +133,8 @@ class State:
     """``gh`` is signed in with it."""
     read: set[tuple[object, ...]] = field(default_factory=set)
     """The files and scripts already followed: one may call itself."""
+    done: set[tuple[object, ...]] = field(default_factory=set)
+    """The local actions already followed, each with all it could see."""
     oidc: bool = False
     """The job may ask for an OIDC token now (``write-all``), so a program nobody knows may do it."""
 
@@ -296,13 +298,19 @@ def _called(wf: Workflow, uses: Node, needs: Needs, inside: tuple[str, ...]) -> 
     for job_id, job in callee.jobs():
         node = get(job, "permissions") or get(callee.root, "permissions")
         if node is None:
-            found = needs_of(callee, job_id, (*inside, callee.key))
+            # Kept only when all of it is known: it met no loop of calls then, so every caller gets it.
+            known = wf.project.needs
+            found = known.get((callee.key, job_id)) or needs_of(callee, job_id, (*inside, callee.key))
+            if not found.unknown:
+                known[callee.key, job_id] = found
         elif (given := declared(node)) is not None and set(given.values()) <= set(_LEVELS):
             found = Needs()
             found.add(" ".join(f"{s}:{level}" for s, level in given.items() if level != "none"), line, name)
         else:
             found = Needs(unknown=[(line, f"it asks for '{scalar(node)}'")])
         needs.merge(found, line, name)
+        if needs.unknown:
+            return  # the first one is all that is said, and the scopes don't count then
 
 
 def _steps(steps: Iterable[Step], scope: Scope) -> None:
@@ -354,11 +362,18 @@ def _local(step: Step, uses: str, scope: Scope, given: _GivenStep) -> None:
         if name.lower() not in given.inputs and scope.has_token(scalar(get(about, "default"))):
             inputs.add(name.lower())
     inner = replace(scope, inputs=frozenset(inputs), line=line, inside=(*scope.inside, action.key))
+    # Steps only ever add to the state and the needs, so the same action in the same place adds nothing.
+    state = scope.state
+    left = state.git, state.gh, state.oidc, len(state.read)
+    seen = action.key, inner.inputs, inner.env, inner.names, inner.shell, inner.folders, line, *left
+    if seen in state.done:
+        return
     if get(get(action.root, "runs"), "steps") is None:
         if inputs or scope.env or scope.state.git or scope.state.gh or scope.state.oidc:
             scope.needs.unknown.append((line, f"what {uses} does with the token isn't known"))
         return
     _steps(action.steps(), inner)
+    state.done.add(seen)
     if any(inner.has_token(scalar(get(about, "value"))) for _, about in items(get(action.root, "outputs"))):
         scope.needs.unknown.append((line, f"{uses} hands the token on"))
 
