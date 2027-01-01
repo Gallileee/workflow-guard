@@ -4,6 +4,13 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
+## Unreleased
+
+- **GraphQL calls are read** when WG002 and WG003 work out which `permissions:` a job needs, and by `--fix`. The query of
+  `github.graphql(...)` or `gh api graphql -f query='...'` is followed through GitHub's schema, and each type it reads has a
+  permission: a `PullRequest` needs `pull-requests: read`, its `statusCheckRollup` also `checks: read` and `statuses: read`.
+  Mutations are known for discussions, merging and auto-merge. Before, every job with a GraphQL call was given up on.
+
 ## v0.53.1 — Files that call each other are checked once
 
 - **Files that call each other twice a level** no longer take time that doubles with every level. Two kinds of check
