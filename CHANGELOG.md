@@ -4,7 +4,7 @@ Every release of workflow-guard, newest first. Each section is the text of its
 [GitHub Release](https://github.com/Gallileee/workflow-guard/releases), with headings one
 level deeper; `scripts/release_check.py` checks that the two agree.
 
-## Unreleased
+## v0.53.1 — Files that call each other are checked once
 
 - **Files that call each other twice a level** no longer take time that doubles with every level. Two kinds of check
   followed each way through them on its own: what a job needs (WG002 and WG003, with `--fix`) and where the outputs of
