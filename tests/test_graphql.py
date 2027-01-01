@@ -98,6 +98,8 @@ def test_the_ways_to_write_it(text):
         ("query { repository(owner: 1 { id } }", "understood"),
         (REPO % "id" + " }", "understood"),
         (REPO % "id" + " %", "understood"),
+        ("# x\n%", "understood"),
+        ("{ repository(owner: [1)], name: 2) { id } }", "understood"),
         ((REPO % "id")[:-1], "understood"),
         ("subscription { x }", "understood"),
         ('{ repository(name: "', "understood"),
@@ -131,6 +133,10 @@ def test_deep_and_doubling_documents_end_soon():
     doubling = "".join(f"fragment F{i} on PullRequest {{ ...F{i + 1} ...F{i + 1} }} " for i in range(60))
     doubling += "fragment F60 on PullRequest { title } " + REPO % "pullRequest(number: 1) { ...F0 }"
     assert needs(doubling) == "pull-requests:read"
-    with pytest.raises(Unread):
-        wanted("{ node(id: 1) " * 50_000)
+    by_id = "".join(f"fragment F{i} on Node {{ ...F{i + 1} ...F{i + 1} }} " for i in range(60))
+    by_id += "fragment F60 on Node { ... on Issue { title } } { node(id: 1) { ...F0 } }"
+    assert needs(by_id) == "issues:read"
+    for text in ("{ node(id: 1) " * 50_000, "{" + "#," * 50_000 + "\n%"):
+        with pytest.raises(Unread):
+            wanted(text)
     assert time.perf_counter() - began < 2

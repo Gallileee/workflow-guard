@@ -447,6 +447,7 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
     names = calls()[0]
     merged = any(value == "endpoint" for _, value in tokens)
     files, given_to = _required(scope, tokens), _bound(tokens)
+    constants: dict[object, str | None] = {}
     i = 0
     while i < len(tokens):
         kind, value = tokens[i]
@@ -478,10 +479,13 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
             wanted = route_needs(method, address) if route[0] == "str" and address else None
         elif path in (["graphql"], ["graphql", "paginate"]) and called:
             try:
-                document = _text(tokens, i + 1)
-                if document is None:
+                (kind, value), after = (*tokens[i + 1 : i + 3], ("", ""), ("", ""))[:2]
+                if kind == "name" and value not in constants:
+                    constants[value] = _constant(tokens, str(value))
+                document = constants.get(value) if kind == "name" else value if kind == "str" else None
+                if document is None or after not in (("op", ","), ("op", ")")):
                     raise graphql.Unread("the text of a GraphQL query isn't in sight")
-                for each, what in graphql.wanted(document).items():
+                for each, what in graphql.wanted(str(document)).items():
                     needs.add(each, line, what)
             except graphql.Unread as why:
                 needs.unknown.append((line, str(why)))
@@ -518,34 +522,28 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
             _javascript(code, folder, line, inner=True)
 
 
-def _text(tokens: list[tuple[str, object]], i: int) -> str | None:
-    """The argument at ``i``, if it is one text, written there or in a ``const``."""
+def _constant(tokens: list[tuple[str, object]], name: str) -> str | None:
+    """The text of ``const name = '...'``, if nothing else in the script has or changes that name."""
 
     def at(k: int) -> tuple[str, object]:
         return tokens[k] if 0 <= k < len(tokens) else ("", "")
 
-    if at(i + 1) not in (("op", ","), ("op", ")")):
-        return None
-    if at(i)[0] == "str":
-        return str(at(i)[1])
-    if at(i)[0] != "name":
-        return None
     given = []
     for k, token in enumerate(tokens):
-        if token != at(i) or at(k - 1)[1] in (".", "?."):
+        if token != ("name", name) or at(k - 1)[1] in (".", "?."):
             continue
-        after = at(k + 1)
-        declared = at(k - 1) in (("name", "const"), ("name", "let"), ("name", "var"))
-        if declared or after[1] == "=>" or _is_parameter(tokens, k + 1):
+        before, after = at(k - 1)[1], at(k + 1)[1]
+        if before in ("const", "let", "var") or after == "=>":
             given.append(k)
-        elif after[0] == "op" and re.fullmatch(r"(?:[^=!<>]|<<|>>|>>>|\*\*|&&|\|\||\?\?)?=", str(after[1])):
+        elif after in (",", ")", "}", "=") and _is_parameter(tokens, k + 1):
+            return None
+        elif after == "=" or re.fullmatch(r"(?:[-+*/%&|^]|<<|>>>?|\*\*|&&|\|\||\?\?)=", str(after)):
             return None  # it gets another value later
     if len(given) != 1 or at(given[0] + 1) != ("op", "=") or at(given[0] + 2)[0] != "str":
         return None
     kind, value = at(given[0] + 3)
-    if (kind, value) not in (("", ""), ("op", ";"), ("op", ","), ("op", "}")) and kind != "name":
-        return None
-    return str(at(given[0] + 2)[1])
+    ends = kind in ("", "name") or (kind == "op" and value in (";", ",", "}"))
+    return str(at(given[0] + 2)[1]) if ends else None
 
 
 def _another_name(tokens: list[tuple[str, object]], names: Mapping[str, str]) -> bool:

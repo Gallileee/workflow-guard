@@ -794,6 +794,7 @@ QUERY = "query($o: String!, $n: Int!) { repository(owner: $o, name: $o) { issue(
         f"const q = `{QUERY}`\nconst r = await github.graphql(q, {{ o }})",
         f"const q = /* GraphQL */ `{QUERY}`;\nfor (const n of all) await github.graphql(q)",
         f"await github.graphql.paginate(`{QUERY}`)",
+        f"const q = `{QUERY}`\nx.q = 1\nif (q == 2 || q >= 3) github.graphql(q)\ngithub.graphql(q)",
         'github.graphql(`{ repository(owner: "${context.repo.owner}", name: "x") { issue(number: ${n}) { id } } }`, {})',
         'github.graphql(\'{ repository(owner: "a", name: "${{ inputs.name }}") { issue(number: 1) { id } } }\')',
     ],
@@ -845,6 +846,7 @@ def test_a_mutation_says_what_asks_for_writing():
         f"gh api graphql -fquery='{QUERY}'",
         'gh api graphql -f query="{ repository(owner: \\"$OWNER\\", name: \\"x\\") { issue(number: $N) { id } } }"',
         "gh api graphql -f query='\n      query { # x\n        repository(owner: 1, name: 2) { issue(number: 3) { id } }\n      }'",
+        "gh api graphql -f query='{ a_${{ inputs.a }}: repository(owner: 1, name: 2) { issue(number: 3) { id } } }'",
         "ID=$(gh api graphql -f query='{ repository(owner: 1, name: 2) { issue(number: 3) { id } } }' -q .data)",
     ],
 )
@@ -863,6 +865,7 @@ def test_the_query_of_gh_api_graphql_is_read(command):
         "gh api graphql --input q.json",
         f"gh api graphql --input q.json -f query='{QUERY}'",
         f"gh api graphql -f query='{QUERY}' -f query=\"$OTHER\"",
+        f"gh api graphql -f query=\"$OTHER\" -f query='{QUERY}'",
         'curl -H "Authorization: bearer $GH_TOKEN" -d @q.json https://api.github.com/graphql',
     ],
 )
