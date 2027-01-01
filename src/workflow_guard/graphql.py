@@ -30,6 +30,7 @@ SCOPES = {
     **dict.fromkeys(("Actor", "User", "Bot", "Mannequin", "Organization", "RepositoryOwner"), ""),
     **dict.fromkeys(("Assignee", "RequestedReviewer"), ""),
     **dict.fromkeys(("Node", "IssueComment", "Label", "Milestone", "Reaction", "ReactionGroup"), PARENT),
+    **dict.fromkeys(("Labelable", "Minimizable", "Reactable"), PARENT),
     **dict.fromkeys(("IssueTimelineItems", "PullRequestTimelineItems", "GitActor"), PARENT),
     **dict.fromkeys(("CrossReferencedEvent", "ConnectedEvent", "ClosedEvent", "LabeledEvent"), PARENT),
     "Issue": _ISSUES,
@@ -54,18 +55,28 @@ _OF_REPOSITORY = {"Label": _ISSUES, "Milestone": _ISSUES}
 _BY_ID = {"IssueComment": f"{_ISSUES} {_PULLS}"}
 """And asked for by their id: a comment is on an issue or a pull request."""
 
-_DISCUSS = "discussions:write"
-_MERGE = "contents:write pull-requests:write"  # as `gh pr merge`, which makes the same call
+_DISCUSS, _CLOSE, _PULL = "discussions:write", "issues:write", "pull-requests:write"
+_EITHER = f"{_CLOSE}|{_PULL}"
+_CODE = f"contents:write {_PULL}"
 MUTATIONS = {
+    # by GitHub's documentation of `discussions: write`
     **dict.fromkeys(("createDiscussion", "updateDiscussion", "deleteDiscussion"), _DISCUSS),
     **dict.fromkeys(("closeDiscussion", "reopenDiscussion"), _DISCUSS),
     **dict.fromkeys(("addDiscussionComment", "updateDiscussionComment", "deleteDiscussionComment"), _DISCUSS),
     **dict.fromkeys(("markDiscussionCommentAsAnswer", "unmarkDiscussionCommentAsAnswer"), _DISCUSS),
-    **dict.fromkeys(
-        ("mergePullRequest", "enablePullRequestAutoMerge", "disablePullRequestAutoMerge"), _MERGE
-    ),
+    # measured: see docs/graphql-permissions.md
+    **dict.fromkeys(("updateIssue", "closeIssue", "reopenIssue"), _CLOSE),
+    **dict.fromkeys(("updatePullRequest", "closePullRequest", "reopenPullRequest"), _PULL),
+    **dict.fromkeys(("addPullRequestReview", "addPullRequestReviewThreadReply"), _PULL),
+    **dict.fromkeys(("resolveReviewThread", "unresolveReviewThread"), _CODE),
+    **dict.fromkeys(("convertPullRequestToDraft", "markPullRequestReadyForReview"), _CODE),
+    **dict.fromkeys(("mergePullRequest", "enablePullRequestAutoMerge", "disablePullRequestAutoMerge"), _CODE),
+    "createCommitOnBranch": "contents:write",
+    **dict.fromkeys(("minimizeComment", "unminimizeComment", "addReaction", "removeReaction"), _EITHER),
+    **dict.fromkeys(("addComment", "addLabelsToLabelable", "removeLabelsFromLabelable"), _EITHER),
 }
-"""Only those whose permission is documented or was tried; the reference doesn't say it for the others."""
+"""``|``: as the thing it is done to is an issue (or a comment on one) or a pull request. It could be a
+discussion, too, which the query doesn't show. What isn't here wasn't measured."""
 
 
 class Unread(Exception):

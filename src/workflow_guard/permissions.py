@@ -29,7 +29,7 @@ from . import graphql, jscript
 from .expressions import WILDCARD, ExpressionError, context_paths, find_expressions
 from .flow import VALUE
 from .scripts import GITHUB_SCRIPT, action_name, scripts
-from .token_commands import GIT_PUSH, calls, read_script, route_needs, wanted_for
+from .token_commands import GIT_PUSH, calls, graphql_needs, read_script, route_needs, wanted_for
 from .token_uses import ACTIONS, SETUP, TOKENLESS
 from .workflow import Step, Workflow, get, items, scalar
 
@@ -135,6 +135,8 @@ class State:
     """The files and scripts already followed: one may call itself."""
     done: set[tuple[object, ...]] = field(default_factory=set)
     """The local actions already followed, each with all it could see."""
+    actions: dict[str, Node] = field(default_factory=dict)
+    """The local actions used so far."""
     oidc: bool = False
     """The job may ask for an OIDC token now (``write-all``), so a program nobody knows may do it."""
 
@@ -163,6 +165,11 @@ class Scope:
 
     def at(self, node: Node) -> int:
         return self.line or node.start_mark.line + 1
+
+    def names_discussions(self) -> bool:
+        """Does the workflow, or a local action it used so far?"""
+        roots = (self.wf.root, *self.state.actions.values())
+        return any("discussion" in text.lower() for root in roots for text in _texts(root))
 
     def files(self, path: str) -> list[str]:
         """The files of the repository a script may mean, in the folders it goes to."""
@@ -372,6 +379,7 @@ def _local(step: Step, uses: str, scope: Scope, given: _GivenStep) -> None:
         if inputs or scope.env or scope.state.git or scope.state.gh or scope.state.oidc:
             scope.needs.unknown.append((line, f"what {uses} does with the token isn't known"))
         return
+    state.actions[action.key] = action.root
     _steps(action.steps(), inner)
     state.done.add(seen)
     if any(inner.has_token(scalar(get(about, "value"))) for _, about in items(get(action.root, "outputs"))):
@@ -485,7 +493,7 @@ def _javascript(text: str, scope: Scope, line: int, inner: bool = False) -> None
                 document = constants.get(value) if kind == "name" else value if kind == "str" else None
                 if document is None or after not in (("op", ","), ("op", ")")):
                     raise graphql.Unread("the text of a GraphQL query isn't in sight")
-                for each, what in graphql.wanted(str(document)).items():
+                for each, what in graphql_needs(str(document), scope, text, events):
                     needs.add(each, line, what)
             except graphql.Unread as why:
                 needs.unknown.append((line, str(why)))

@@ -312,13 +312,12 @@ GH: dict[str, str] = {
     **dict.fromkeys(("pr list", "pr diff", "pr checkout"), _PULL + "read"),
     # their --json fields and the list of checks ask for more than the pull request
     **dict.fromkeys(("pr view", "pr status", "pr checks"), _PULL + "read checks:read statuses:read"),
-    **dict.fromkeys(
-        ("pr close", "pr ready", "pr reopen", "pr review", "pr lock", "pr unlock"), _PULL + "write"
-    ),
+    **dict.fromkeys(("pr close", "pr reopen", "pr review", "pr lock", "pr unlock"), _PULL + "write"),
     "pr comment": _PULL + "write",
     "pr edit": _PULL + "write issues:write",
     "pr create": _PULL + "write issues:write",
     "pr merge": "contents:write pull-requests:write",
+    "pr ready": "contents:write pull-requests:write",  # measured: docs/graphql-permissions.md
     "pr update-branch": "contents:write pull-requests:write",
     **dict.fromkeys(("issue list", "issue status", "issue view"), _ISSUE + "read"),
     **{

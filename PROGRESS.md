@@ -1,5 +1,20 @@
 # Progress log
 
+## 2027-01-01: the permissions of GraphQL, measured
+
+Why: next step 1 of the entry below; the owner agreed to a private test repository (Gallileee/graphql-permissions-probe).
+
+Done: 24 jobs with a set of permissions each, 25 queries, 38 mutations. docs/graphql-permissions.md has the results.
+- The table for reading, written by analogy with REST, was enough for every query. It gives more than needed in a few.
+- 20 more mutations. Those on a comment or a label say `issues` or `pull-requests`, as the events tell, and both if they
+  don't. If the workflow names discussions, they stay unknown: the thing could be one.
+- `gh pr ready` was wrong in the table of `gh`: it needs `contents: write`.
+
+Next steps:
+1. Measure the `gh` commands. A first try ran into the hourly limit of the test repository. It did show that
+   `gh pr view --json statusCheckRollup` is refused with `checks: read` and `statuses: read` alone.
+2. The next steps 2 and 3 of the entry below.
+
 ## 2027-01-01: GraphQL calls are read for `permissions:`
 
 Why: next step 2 of the entry of 2026-12-29. Measured first: PowerShell steps (step 1) would change about 5 findings of the

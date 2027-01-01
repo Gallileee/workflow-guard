@@ -17,7 +17,7 @@ def needs(text):
 
 def test_the_tables_are_sound():
     for scope in (*SCOPES.values(), *MUTATIONS.values()):
-        for each in scope.split() if scope != PARENT else ():
+        for each in scope.replace("|", " ").split() if scope != PARENT else ():
             assert each.split(":")[0] in PERMISSIONS and each.split(":")[1] in ("read", "write")
     known = types()
     assert set(SCOPES) <= set(known), "run scripts/graphql_types.py"
@@ -63,6 +63,22 @@ def test_the_tables_are_sound():
             "mutation { enablePullRequestAutoMerge(input: {pullRequestId: $p}) { clientMutationId } }",
             "contents:write pull-requests:write",
         ),
+        (
+            "mutation { resolveReviewThread(input: $i) { thread { id } } }",
+            "contents:write pull-requests:read pull-requests:write",
+        ),
+        (
+            "mutation { convertPullRequestToDraft(input: $i) { clientMutationId } }",
+            "contents:write pull-requests:write",
+        ),
+        ("mutation { closePullRequest(input: $i) { clientMutationId } }", "pull-requests:write"),
+        ("mutation { closeIssue(input: $i) { clientMutationId } }", "issues:write"),
+        ("mutation { createCommitOnBranch(input: $i) { commit { oid } } }", "contents:read contents:write"),
+        (
+            "mutation { minimizeComment(input: $i) { minimizedComment { isMinimized } } }",
+            "issues:write|pull-requests:write",
+        ),
+        ("mutation { addReaction(input: $i) { reaction { content } } }", "issues:write|pull-requests:write"),
     ],
 )
 def test_what_a_document_needs(text, expected):
@@ -116,7 +132,7 @@ def test_the_ways_to_write_it(text):
         ("{ search(query: $q, type: DISCUSSION, first: 1) { discussionCount } }", "discussionCount"),
         ("fragment F on Node { id } query($i: ID!) { node(id: $i) { ...F ...F } }", "'node'"),
         ("query($i: ID!) { node(id: $i) { ... on Label { name } } }", "Label"),
-        ("mutation { minimizeComment(input: $i) { clientMutationId } }", "minimizeComment"),
+        ("mutation { transferIssue(input: $i) { clientMutationId } }", "transferIssue"),
         ("mutation { addDiscussionComment(input: $i) { nothing } }", "AddDiscussionCommentPayload.nothing"),
         (
             "mutation { addDiscussionComment(input: $i) { clientMutationId } deleteIssue(input: $i) { x } }",

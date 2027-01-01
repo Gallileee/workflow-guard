@@ -9,7 +9,11 @@ level deeper; `scripts/release_check.py` checks that the two agree.
 - **GraphQL calls are read** when WG002 and WG003 work out which `permissions:` a job needs, and by `--fix`. The query of
   `github.graphql(...)` or `gh api graphql -f query='...'` is followed through GitHub's schema, and each type it reads has a
   permission: a `PullRequest` needs `pull-requests: read`, its `statusCheckRollup` also `checks: read` and `statuses: read`.
-  Mutations are known for discussions, merging and auto-merge. Before, every job with a GraphQL call was given up on.
+  Before, every job with a GraphQL call was given up on.
+- **The permissions of 34 mutations**, 23 of them measured in a repository made for it, as GitHub doesn't document them
+  ([docs/graphql-permissions.md](https://github.com/Gallileee/workflow-guard/blob/main/docs/graphql-permissions.md)).
+  `resolveReviewThread`, `convertPullRequestToDraft` and `markPullRequestReadyForReview` need `contents: write`, too.
+- **`gh pr ready` gets `contents: write`** next to `pull-requests: write`. What `--fix` wrote before made it fail.
 
 ## v0.53.1 — Files that call each other are checked once
 
