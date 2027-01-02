@@ -308,10 +308,21 @@ ACTIONS: dict[str, tuple[Action, ...]] = {
 # --- gh -------------------------------------------------------------------------------------------------
 
 _PULL, _ISSUE = "contents:read pull-requests:", "contents:read issues:"
+CHECKS = "actions:read checks:read statuses:read"
+"""What gh needs to list the checks of a pull request: with one of them missing it fails."""
+PULL_FIELDS = frozenset(
+    """
+    additions author baseRefName body changedFiles closed closedAt comments commits createdAt deletions files
+    headRefName headRefOid id isDraft labels mergeStateStatus mergeable mergedAt number reviewDecision reviews
+    state title updatedAt url
+    """.split()
+)
+"""The ``--json`` fields of ``gh pr view`` that need no more than the pull request and its commits."""
 GH: dict[str, str] = {
     **dict.fromkeys(("pr list", "pr diff", "pr checkout"), _PULL + "read"),
-    # their --json fields and the list of checks ask for more than the pull request
-    **dict.fromkeys(("pr view", "pr status", "pr checks"), _PULL + "read checks:read statuses:read"),
+    "pr status": _PULL + "read checks:read statuses:read",
+    # the checks, each with the workflow run it is from
+    **dict.fromkeys(("pr view", "pr checks"), _PULL + "read " + CHECKS),
     **dict.fromkeys(("pr close", "pr reopen", "pr review", "pr lock", "pr unlock"), _PULL + "write"),
     "pr comment": _PULL + "write",
     "pr edit": _PULL + "write issues:write",

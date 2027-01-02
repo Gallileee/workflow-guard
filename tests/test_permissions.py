@@ -273,7 +273,7 @@ def test_a_script_without_the_token_needs_nothing():
         ("curl -sSfX DELETE https://api.github.com/repos/o/r/releases/5", "contents: write"),
         ("wget --post-data=x https://api.github.com/repos/o/r/releases", "contents: write"),
         ("gh api -X DELETE /orgs/o/packages/container/x/versions/5", "packages: write"),
-        ("gh pr list --json number,statusCheckRollup", "checks: read, contents: read, pull-requests: read, statuses: read"),
+        ("gh pr list --json number,statusCheckRollup", "actions: read, checks: read, contents: read, pull-requests: read, statuses: read"),
         ("gh release create v1 --discussion-category News", "contents: write, discussions: write"),
     ],
 )  # fmt: skip
@@ -911,3 +911,32 @@ def test_gh_pr_ready_needs_to_write_contents():
     for command in ("gh pr ready 1", "gh pr ready 1 --undo"):
         found = scopes(f"- env: {{GH_TOKEN: '{TOKEN}'}}\n  run: {command}")
         assert found == "contents: write, pull-requests: write"
+
+
+ALL_CHECKS = "actions: read, checks: read, contents: read, pull-requests: read, statuses: read"
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("gh pr view 1", ALL_CHECKS),
+        ("gh pr checks 1 --watch", ALL_CHECKS),
+        ("gh pr view 1 --json title,statusCheckRollup", ALL_CHECKS),
+        ("gh pr view 1 --json title,somethingNew", ALL_CHECKS),
+        ('gh pr view 1 --json "$FIELDS"', ALL_CHECKS),
+        ("gh pr view 1 --json", ALL_CHECKS),
+        ("gh pr checks 1 --json name,state", ALL_CHECKS),
+        ("gh pr view 1 --json title,body,commits --jq .title", "contents: read, pull-requests: read"),
+        ("gh pr view 1 --json title --json somethingNew", ALL_CHECKS),
+        ('gh pr view --json title "$PR"', "contents: read, pull-requests: read"),
+        ("gh pr view 1 --json=headRefName", "contents: read, pull-requests: read"),
+        ("gh pr view 1 --json 'title, files'", "contents: read, pull-requests: read"),
+        (
+            "gh pr view 1 --json closingIssuesReferences",
+            "contents: read, issues: read, pull-requests: read",
+        ),
+    ],
+)
+def test_what_gh_reads_of_a_pull_request(command, expected):
+    """As measured: docs/graphql-permissions.md."""
+    assert scopes(f"- env: {{GH_TOKEN: '{TOKEN}'}}\n  run: {command}") == expected

@@ -1,5 +1,17 @@
 # Progress log
 
+## 2027-01-02: what `gh` needs, measured
+
+Why: next step 1 of the entry below.
+
+Done: about 45 `gh` commands with up to 24 sets of permissions in the private test repository; results in docs/graphql-permissions.md.
+`gh pr view` and `gh pr checks` were wrong: they fail without `actions: read` when the pull request has checks from a workflow. The rest of
+the table that was measured gives enough. `--json` of `gh pr view` is read, so that plain fields ask for less.
+
+Not measured: `gh pr create`, `gh pr status` on the branch of a pull request, `gh release create`, other `--json` fields.
+
+Next steps: the next steps 2 and 3 of the entry "GraphQL calls are read".
+
 ## 2027-01-01: the permissions of GraphQL, measured
 
 Why: next step 1 of the entry below; the owner agreed to a private test repository (Gallileee/graphql-permissions-probe).
