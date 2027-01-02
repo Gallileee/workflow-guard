@@ -29,7 +29,7 @@ from .api import CALLS
 from .expressions import find_expressions
 from .flow import VALUE, Command
 from .quoting import Unclear, read_shell
-from .token_uses import GH, choose
+from .token_uses import CHECKS, GH, PULL_FIELDS, choose
 
 if TYPE_CHECKING:
     from .permissions import Scope
@@ -786,8 +786,16 @@ class _Reader:
         elif command == "auth setup-git":
             self.scope.state.git = True
         text = " ".join(rest)
+        if command == "pr view":
+            given = [w.partition("=")[2] for w in rest if w.startswith("--json=")]
+            given += [after for w, after in zip(rest, [*rest[1:], ""], strict=True) if w == "--json"]
+            fields = {field.strip() for value in given for field in value.split(",")}
+            if fields and fields <= PULL_FIELDS | {"closingIssuesReferences"}:
+                known = GH["pr list"]
+                if "closingIssuesReferences" in fields:
+                    known += " issues:read"
         if "statusCheckRollup" in text:
-            known += " checks:read statuses:read"
+            known += f" {CHECKS}"
         if "--discussion-category" in text:
             known += " discussions:write"
         self.add(known, f"gh {command}")

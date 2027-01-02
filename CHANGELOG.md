@@ -14,6 +14,8 @@ level deeper; `scripts/release_check.py` checks that the two agree.
   ([docs/graphql-permissions.md](https://github.com/Gallileee/workflow-guard/blob/main/docs/graphql-permissions.md)).
   `resolveReviewThread`, `convertPullRequestToDraft` and `markPullRequestReadyForReview` need `contents: write`, too.
 - **`gh pr ready` gets `contents: write`** next to `pull-requests: write`. What `--fix` wrote before made it fail.
+- **`gh pr view` and `gh pr checks` get `actions: read`**, without which they fail on a pull request with checks from a workflow.
+  `gh pr view --json title,...` gets less than before: no `checks` and `statuses` for fields that don't need them.
 
 ## v0.53.1 — Files that call each other are checked once
 
